@@ -44,6 +44,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--max-steps", type=int, default=-1, help="optimizer steps cap; -1 = use --epochs")
     p.add_argument("--qlora", action="store_true", help="load the base in 4-bit NF4 (needs bitsandbytes + CUDA)")
     p.add_argument("--merge", action="store_true", help="also save merged weights as <output>-merged")
+    p.add_argument("--assistant-only", action="store_true",
+                   help="compute loss on assistant turns only (labels=-100 elsewhere); requires the DeepSeek native format")
     return p.parse_args()
 
 
@@ -88,6 +90,25 @@ def render_text(tokenizer, messages: list[dict]) -> str:
     return "\n\n".join(parts) + "\n"
 
 
+def encode_example(tokenizer, messages: list[dict], max_len: int,
+                   assistant_only: bool = False) -> tuple[list[int], list[int]]:
+    """Return (input_ids, labels). With assistant_only, non-assistant tokens get label -100."""
+    template = getattr(tokenizer, "chat_template", None) or ""
+    if assistant_only and TOOL_MARKER in template:
+        from sojourner.native_format import render_segments
+
+        ids: list[int] = []
+        labels: list[int] = []
+        for segment, trainable in render_segments(messages):
+            segment_ids = tokenizer(segment, add_special_tokens=False)["input_ids"]
+            ids.extend(segment_ids)
+            labels.extend(segment_ids if trainable else [-100] * len(segment_ids))
+        return ids[:max_len], labels[:max_len]
+    text = render_text(tokenizer, messages)
+    ids = tokenizer(text, truncation=True, max_length=max_len, padding=False)["input_ids"]
+    return list(ids), list(ids)
+
+
 def main() -> int:
     args = parse_args()
     try:
@@ -116,11 +137,21 @@ def main() -> int:
     if args.max_samples > 0:
         dataset = dataset.select(range(min(args.max_samples, len(dataset))))
 
+    native_format = TOOL_MARKER in (getattr(tokenizer, "chat_template", None) or "")
+    if args.assistant_only and not native_format:
+        print("WARNING: --assistant-only needs the DeepSeek native format; falling back to full-sequence loss.")
+    masking = args.assistant_only and native_format
+    if masking:
+        print("assistant-only loss enabled: prompt and tool-result tokens get label -100")
+
     def tokenize(example: dict) -> dict:
-        text = example.get("text") or render_text(tokenizer, example.get("messages") or [])
-        encoded = tokenizer(text, truncation=True, max_length=args.max_len, padding=False)
-        encoded["labels"] = list(encoded["input_ids"])
-        return encoded
+        if example.get("text"):
+            encoded = tokenizer(example["text"], truncation=True, max_length=args.max_len, padding=False)
+            ids, labels = list(encoded["input_ids"]), list(encoded["input_ids"])
+        else:
+            ids, labels = encode_example(tokenizer, example.get("messages") or [],
+                                         args.max_len, assistant_only=masking)
+        return {"input_ids": ids, "labels": labels}
 
     dataset = dataset.map(tokenize, remove_columns=dataset.column_names)
     print(f"loaded {len(dataset)} example(s) from {data_path}")

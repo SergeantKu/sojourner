@@ -147,6 +147,19 @@ python train/train_lora.py \
 产物：`checkpoints/sojourner-lora`（适配器，约 82MB）与 `checkpoints/sojourner-lora-merged`
 （合并后的 fp16 权重，约 3.4GB，即 Sojourner 模型）。也可以先单独训练、再自行用 PEFT 合并（见 `MODEL_CARD.md`）。
 
+```bash
+# 推荐：加 --assistant-only，只在 assistant 输出（文本 + 工具调用）上计算损失，提示词与工具结果 token 置 -100
+# 实测：14 步 / 198.9 秒 / loss 1.45（2 轮快速验证）；未开启时等价于对整段序列算损失（上文 8 轮实测）
+python train/train_lora.py \
+    --base deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B --data data/sft.jsonl \
+    --output checkpoints/sojourner-lora --epochs 8 --lr 1.5e-4 \
+    --lora-r 16 --lora-alpha 32 --max-len 960 --batch-size 1 --grad-accum 2 \
+    --assistant-only --merge
+```
+
+`--assistant-only` 依赖 `native_format.render_segments` 的分段渲染（仅支持 DeepSeek 原生格式的 tokenizer），
+原生格式下可训练 token 占比为 14%–48%（中位 42%），其余样本片段不产生梯度。
+
 > 训练要点：DeepSeek-R1 自带的 chat template 只在助手消息 `content=None` 时才渲染 `tool_calls`，
 > 且多轮工具输出会被插到同一轮的多条调用之间。因此 `train_lora.py` 改用
 > `native_format.render_transcript` 显式渲染 `<｜tool▁calls▁begin｜>…<｜tool▁calls▁end｜>` 与
@@ -180,8 +193,9 @@ PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:64 python -u train/train_lora.py \
 ## 已知局限
 
 - 14 条样本只能让模型记住工具调用协议与几个模板化任务，**泛化很弱，不是通用编程模型**；
-  要得到真正可用的 Sojourner，需要按上文采集几十到几百条真实轨迹、加入 held-out 验证集并只对 assistant 段计算损失。
-- `train_lora.py` 目前对整个序列计算损失（未只对 assistant token 掩码），且需要在 transformers < 5 上运行。
+  要得到真正可用的 Sojourner，需要按上文采集几十到几百条真实轨迹、加入 held-out 验证集并配合 `--assistant-only` 训练。
+- 已提供 `--assistant-only` 损失掩码（实测 2 轮 14 步、198.9 秒、loss 1.45，仅支持 DeepSeek 原生格式的 tokenizer），
+  但仓库里的 `checkpoints/` 权重仍是用全序列损失训练出来的；训练脚本要求在 transformers < 5 上运行。
 - 本地推理为贪心解码、fp16、单卡加载，6GB 显存下 `1.5B` 可用；更大的底座请用 `--qlora` 并准备更大显存。
 
 ## 发布模型到 Hugging Face（可选）

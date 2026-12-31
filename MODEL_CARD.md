@@ -28,6 +28,10 @@ Artifacts (not stored in the git repo; publish separately, e.g. on Hugging Face 
 (`sojourner/native_format.py`). No external, leaked, or proprietary source code or model outputs
 are used. Token lengths after rendering: 167–902.
 
+The released adapter was trained with full-sequence loss. `train/train_lora.py` also supports
+`--assistant-only`, which masks prompt and tool-result tokens (labels = -100) and trains only on
+assistant turns (smoke-tested: 2 epochs, 14 steps, 198.9 s, loss 1.45; trainable token share 14–48%).
+
 The DeepSeek-R1 chat template ships with a quirk: it only renders `tool_calls` when the assistant
 message has `content=None`, and it interleaves tool outputs between calls of the same turn. Sojourner
 therefore uses its own deterministic transcript format, shared by training and local inference:

@@ -38,16 +38,22 @@ _CALL_RE = re.compile(
 )
 
 
-def render_transcript(messages: list[dict], add_generation_prompt: bool = False) -> str:
-    out: list[str] = [BOS]
+def render_segments(messages: list[dict]) -> list[tuple[str, bool]]:
+    """Render as ``(text, trainable)`` segments; only assistant turns are trainable.
+
+    Concatenating the segment texts (plus ``ASSISTANT`` when a generation
+    prompt is wanted) equals :func:`render_transcript`. SFT can tokenize each
+    segment separately and set labels to -100 for non-trainable ones.
+    """
+    segments: list[tuple[str, bool]] = [(BOS, False)]
     i = 0
     while i < len(messages):
         message = messages[i]
         role = message.get("role")
         if role == "system":
-            out.append(message.get("content") or "")
+            segments.append((message.get("content") or "", False))
         elif role == "user":
-            out.append(USER + (message.get("content") or ""))
+            segments.append((USER + (message.get("content") or ""), False))
         elif role == "assistant":
             calls = message.get("tool_calls") or []
             text = message.get("content") or ""
@@ -61,21 +67,26 @@ def render_transcript(messages: list[dict], add_generation_prompt: bool = False)
                     parts.append(TOOL_CALL_BEGIN + "function" + TOOL_SEP + f"{fn.get('name', '')}\n"
                                  "```json\n" + arguments + "\n```" + TOOL_CALL_END)
                 parts.append(TOOL_CALLS_END + EOS)
-                out.append("".join(parts))
+                segments.append(("".join(parts), True))
             else:
-                out.append(ASSISTANT + text + EOS)
+                segments.append((ASSISTANT + text + EOS, True))
         elif role == "tool":
             outputs: list[str] = []
             while i < len(messages) and messages[i].get("role") == "tool":
                 outputs.append(messages[i].get("content") or "")
                 i += 1
             joined = "\n".join(TOOL_OUTPUT_BEGIN + output + TOOL_OUTPUT_END for output in outputs)
-            out.append(TOOL_OUTPUTS_BEGIN + joined + TOOL_OUTPUTS_END + EOS)
+            segments.append((TOOL_OUTPUTS_BEGIN + joined + TOOL_OUTPUTS_END + EOS, False))
             continue
         i += 1
+    return segments
+
+
+def render_transcript(messages: list[dict], add_generation_prompt: bool = False) -> str:
+    text = "".join(segment for segment, _ in render_segments(messages))
     if add_generation_prompt:
-        out.append(ASSISTANT)
-    return "".join(out)
+        text += ASSISTANT
+    return text
 
 
 def parse_assistant_text(text: str) -> tuple[str, list[ToolCall]]:
