@@ -1,0 +1,10 @@
+# The Sojourner agent core (sojourner/) uses the Python standard library only.
+
+# Training extras (install on a CUDA machine):
+torch>=2.2
+transformers>=4.46
+peft>=0.12
+datasets>=2.20
+accelerate>=0.33
+# Optional, CUDA only, for --qlora:
+# bitsandbytes>=0.43

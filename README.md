@@ -1,0 +1,210 @@
+# Sojourner
+
+A from-scratch local coding agent (stdlib-only Python) plus a compliant LoRA/QLoRA SFT pipeline for
+DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enough to share.
+
+一个从零实现的本地编程 Agent 框架，以及一套**合规**的 DeepSeek 开源模型 SFT / 蒸馏数据流水线。
+项目包含可运行的 Agent、工具调用协议渲染器、手写 SFT 数据和训练脚本；在 GTX 1060 6GB 上
+完成了真实训练，并跑通了「Sojourner 模型驱动 Sojourner Agent」的端到端闭环。
+
+| 项目状态 | |
+| --- | --- |
+| 离线单测 | 14 项，全部通过（无需 API / GPU） |
+| 许可证 | MIT（代码、SFT 数据、适配器权重） |
+| 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，56 步 / 13.6 分钟 |
+| 模型卡 | [MODEL_CARD.md](MODEL_CARD.md) |
+
+## 特性
+
+- **纯标准库 Agent 核心**：工具注册表、分层权限门、步数预算、上下文压缩、JSONL 轨迹记录。
+- **多种后端**：任意 OpenAI 兼容端点（DeepSeek API、vLLM、Ollama……）或本地 fp16 Hugging Face 模型。
+- **真实的 SFT 流水线**：运行轨迹 → `{"messages": [...]}` 数据集 → LoRA/QLoRA 训练 → 合并权重。
+- **DeepSeek 原生工具协议**：`native_format.py` 统一训练渲染与本地推理解析，绕开原版聊天模板的缺陷。
+- **小而透明**：没有魔法依赖，README 里的每个命令都在本仓库实测过。
+
+## 边界声明（请先读）
+
+本项目**不包含、也不得使用**任何泄露、闭源或未授权的代码与模型输出（例如 2026 年 3 月外流的
+Claude Code 源码）：
+
+- 泄露的客户端源码不含任何模型的权重、logits 或训练语料，**无法用于蒸馏模型**；
+- 它受版权保护，将其纳入训练集属于复制使用，并可能让模型复现源码片段；
+- 因此本仓库的架构思路全部来自公开技术讨论，代码为独立实现（clean-room），训练语料只有自产的手写对话与自有任务。
+
+## 安装
+
+```bash
+git clone <your-fork-or-repo-url>
+cd sojourner
+
+# Agent 核心：零依赖，仅需 Python >= 3.10
+python -m pip install -e .
+
+# 可选：训练与本地推理依赖（需要 CUDA 更佳）
+python -m pip install -e ".[train]"
+```
+
+安装后可直接使用 `sojourner` 命令（或等价的 `python -m sojourner.cli`）。
+
+## 快速开始
+
+```bash
+# 1) 离线自测：不需要 API、不需要 GPU
+python -m unittest discover -s tests -v
+
+# 2) 接入 DeepSeek API 或任意 OpenAI 兼容端点
+export SOJOURNER_API_KEY=sk-...            # 或 DEEPSEEK_API_KEY
+export SOJOURNER_MODEL=deepseek-chat       # 默认
+export SOJOURNER_BASE_URL=https://api.deepseek.com/v1
+sojourner run "create hello.py that prints hi and run it" --mode ask --workspace ./playground
+
+# 3) 只用本地显卡跑训练好的 Sojourner 模型（见下文“训练”）
+sojourner run "Create hello.py that prints 'hello from Sojourner' and run it." \
+  --local-model checkpoints/sojourner-lora-merged --mode auto --workspace ./playground
+```
+
+模式说明：`readonly` 只读；`ask` 写文件与非常规 shell 命令逐条询问；`auto` 自动批准工作区内写操作和通过 denylist 的 shell。
+
+> 权限层是策略层而非安全沙箱，真正的隔离需要容器或虚拟机。`auto` 模式会放行 denylist 之外的任意 shell 命令，请只在自己信任的工作区使用。
+
+## 目录结构
+
+```
+sojourner/
+├── sojourner/            # Agent 核心（纯标准库；local_hf 按需导入 torch）
+│   ├── llm.py            #   OpenAI 兼容接口客户端（DeepSeek API / vLLM / Ollama 等）
+│   ├── permissions.py    #   分层权限门：sandbox → denylist → allowlist → mode
+│   ├── tools.py          #   工具注册表与内置工具
+│   ├── agent.py          #   Agent 循环、步数预算、上下文压缩
+│   ├── trace.py          #   轨迹记录与 SFT 导出
+│   ├── native_format.py  #   DeepSeek 原生工具调用格式的渲染与解析
+│   ├── local_hf.py       #   本地 HF 推理后端（fp16 单卡，接 --local-model）
+│   └── cli.py            #   命令行入口
+├── data/
+│   ├── seed_tasks.jsonl  #   8 个自拟沙箱任务，用于采集轨迹和评测
+│   ├── make_seed_sft.py  #   生成手写 SFT 数据（自产，无外部语料）
+│   └── sft.jsonl         #   14 条 Sojourner 工具调用对话
+├── train/
+│   ├── train_lora.py     # LoRA / QLoRA SFT 训练脚本（支持 --merge）
+│   └── eval_agent.py     # 用 seed 任务跑端到端评测
+├── tests/                # 14 项离线单测（脚本化假模型，无需 API / GPU）
+├── MODEL_CARD.md         # Sojourner-1.5B 模型卡
+├── CONTRIBUTING.md       # 贡献指南
+├── pyproject.toml        # 可安装包定义（core 零依赖，train 为可选依赖组）
+└── LICENSE               # MIT
+```
+
+## 架构要点（对照公开设计思路的独立实现）
+
+| 设计思路 | 本项目位置 |
+| --- | --- |
+| 每一层独立判断，任一层拒绝即中止 | `permissions.py`：`sandbox`（路径越界）→ `denylist`（破坏性命令硬拦）→ `allowlist`（只读命令放行）→ `mode`（readonly / ask / auto） |
+| 能力以工具注册表暴露 | `tools.py`：`read_file`、`write_file`、`edit_file`、`list_dir`、`run_shell`、`finish` |
+| 循环 + 步数上限 + 显式收尾 | `agent.py`：每一步记录 assistant 回复与工具结果，必须调用 `finish` 才算成功 |
+| 上下文变长后压缩旧工具输出 | `agent.py::_compact` |
+| 把运行过程沉淀为训练数据 | `trace.py`：每次运行写 JSONL 轨迹，成功运行可导出 `{"messages": [...]}` |
+
+## 采集轨迹 → 导出 SFT 数据
+
+```bash
+# 逐个跑 seed 任务（自动模式，无交互），每次运行的轨迹写到 traces/
+python - <<'PY'
+import json, pathlib
+from sojourner.agent import Agent
+from sojourner.llm import OpenAICompatLLM
+from sojourner.permissions import Policy
+
+llm = OpenAICompatLLM()
+root = pathlib.Path("traces").resolve()
+for line in pathlib.Path("data/seed_tasks.jsonl").read_text(encoding="utf-8").splitlines():
+    item = json.loads(line)
+    ws = pathlib.Path("runs") / item["id"]
+    result = Agent(llm, ws, policy=Policy(ws, "auto"), trace_dir=root).run(item["task"])
+    print(item["id"], result.success, result.steps)
+PY
+
+# 只导出成功运行；产出每行一条 {"messages": [...]}
+sojourner export traces -o data/sft.jsonl
+```
+
+想提高数据质量，建议人工或规则过滤掉失败、绕路、靠运气通过的轨迹，并保留更多样化的任务。
+
+## 训练 Sojourner（LoRA / QLoRA）
+
+底座必须选择许可证允许微调与蒸馏的开源权重，例如 `deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B`（MIT）。
+DeepSeek 官方明确允许蒸馏与商用；分发衍生模型时保留许可与版权声明、注明修改，并遵守其使用限制。
+
+```bash
+# 1.5B 全量 fp16 LoRA 可在 6GB 显存跑（实测见下）；7B+ 建议用 --qlora 且 16GB 以上显存
+python train/train_lora.py \
+    --base deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B \
+    --data data/sft.jsonl \
+    --output checkpoints/sojourner-lora \
+    --epochs 8 --lr 1.5e-4 --lora-r 16 --lora-alpha 32 \
+    --max-len 960 --batch-size 1 --grad-accum 2 --merge
+```
+
+产物：`checkpoints/sojourner-lora`（适配器，约 82MB）与 `checkpoints/sojourner-lora-merged`
+（合并后的 fp16 权重，约 3.4GB，即 Sojourner 模型）。也可以先单独训练、再自行用 PEFT 合并（见 `MODEL_CARD.md`）。
+
+> 训练要点：DeepSeek-R1 自带的 chat template 只在助手消息 `content=None` 时才渲染 `tool_calls`，
+> 且多轮工具输出会被插到同一轮的多条调用之间。因此 `train_lora.py` 改用
+> `native_format.render_transcript` 显式渲染 `<｜tool▁calls▁begin｜>…<｜tool▁calls▁end｜>` 与
+> `<｜tool▁outputs▁begin｜>…<｜tool▁outputs▁end｜>`，本地推理 `local_hf.py` 用同一套格式解析。
+
+用 vLLM / llama.cpp 起 OpenAI 兼容服务时，需要配套与 `native_format.py` 一致的对话模板与工具解析器；
+在当前仓库里，只有 `--local-model` 本地后端经过端到端验证。
+
+## 本机实测结果（GTX 1060 6GB）
+
+验证环境：Windows + Driver 582.78；PyTorch `2.7.1+cu126`；transformers `4.53.2`、peft `0.16.0`、
+datasets `3.6.0`、accelerate `1.9.0`；底座 `DeepSeek-R1-Distill-Qwen-1.5B`（MIT，bf16 权重 3.55GB）。
+
+实测命令与结果：
+
+```bash
+PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:64 python -u train/train_lora.py \
+  --base models/DeepSeek-R1-Distill-Qwen-1.5B --data data/sft.jsonl \
+  --output checkpoints/sojourner-lora --epochs 8 --lr 1.5e-4 \
+  --lora-r 16 --lora-alpha 32 --max-len 960 --batch-size 1 --grad-accum 2 --merge
+```
+
+- 可训练参数 18,464,768 / 1,795,552,768（1.03%）；56 步、818.6 秒（约 13.6 分钟）
+- 平均 train_loss 0.864（首步 2.43，第 3 轮起降到 0.5 左右，末步 0.338）
+- 显存峰值约 6.0GB（贴近 6GB 上限，WDDM 有少量溢出）
+- 原始生成能稳定输出 `<｜tool▁calls▁begin｜>…function<｜tool▁sep｜>write_file` + JSON 参数；对未见过的任务也先发出
+  `write_file` 调用（但参数内容质量有限）
+- 本地 Agent 端到端（`demo_run/`）：模型 3 步完成 `write_file → run_shell(python hello.py) → finish`，
+  输出 `hello from Sojourner`，全程约 30 秒
+
+## 已知局限
+
+- 14 条样本只能让模型记住工具调用协议与几个模板化任务，**泛化很弱，不是通用编程模型**；
+  要得到真正可用的 Sojourner，需要按上文采集几十到几百条真实轨迹、加入 held-out 验证集并只对 assistant 段计算损失。
+- `train_lora.py` 目前对整个序列计算损失（未只对 assistant token 掩码），且需要在 transformers < 5 上运行。
+- 本地推理为贪心解码、fp16、单卡加载，6GB 显存下 `1.5B` 可用；更大的底座请用 `--qlora` 并准备更大显存。
+
+## 发布模型到 Hugging Face（可选）
+
+```bash
+pip install -U huggingface_hub
+huggingface-cli login
+huggingface-cli upload <your-org>/sojourner-1.5b checkpoints/sojourner-lora-merged . --repo-type model
+huggingface-cli upload <your-org>/sojourner-1.5b checkpoints/sojourner-lora ./adapter --repo-type model
+```
+
+请同时上传本仓库的 `LICENSE`、`MODEL_CARD.md`，并在模型卡中保留 DeepSeek 的版权与许可声明、注明修改。
+
+## 参与贡献
+
+欢迎 issue 与 PR，尤其是：更多真实轨迹数据、assistant 段 label 掩码、新工具与权限规则、英文文档。
+请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。底线：只接受 clean-room 代码与自有/明确授权的数据。
+
+## 许可证与致谢
+
+- 本仓库代码、SFT 数据与适配器权重：MIT，见 [LICENSE](LICENSE)。
+- 底座模型：[DeepSeek-R1-Distill-Qwen-1.5B](https://huggingface.co/deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B)
+  （DeepSeek-R1 以 MIT 许可发布；其底层 Qwen2.5 架构为 Apache-2.0）。再分发衍生模型时请保留相应声明。
+- 训练依赖 [🤗 Transformers](https://github.com/huggingface/transformers)、[PEFT](https://github.com/huggingface/peft)、
+  [Datasets](https://github.com/huggingface/datasets)、[Accelerate](https://github.com/huggingface/accelerate)。
+- 本项目与 Anthropic、DeepSeek 均无关联，也未获其背书。

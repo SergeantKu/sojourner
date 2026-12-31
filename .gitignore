@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+models/
+checkpoints/
+runs/
+traces/
+demo_run/
+eval_runs/
+*.log
+*_log.txt

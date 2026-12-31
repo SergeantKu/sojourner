@@ -1,0 +1,89 @@
+"""Command line entry point.
+
+Examples:
+  python -m sojourner.cli run "create hello.py that prints hi, then run it" --mode ask
+  python -m sojourner.cli export ./traces -o data/sft.jsonl
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from .agent import Agent
+from .llm import OpenAICompatLLM
+from .permissions import MODES, Policy
+from .trace import export_sft
+
+
+def _interactive_approval(prompt: str) -> bool:
+    try:
+        answer = input(f"\n[approval needed] {prompt}\nallow? [y/N] ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        return False
+    return answer in ("y", "yes")
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    workspace = Path(args.workspace).resolve()
+    if args.local_model:
+        from .local_hf import LocalHFLLM
+        llm = LocalHFLLM(args.local_model, max_new_tokens=args.max_new_tokens)
+        print(f"mode=local model={llm.model}  max_new_tokens={args.max_new_tokens}")
+    else:
+        llm = OpenAICompatLLM(base_url=args.base_url, api_key=args.api_key, model=args.model)
+        print(f"mode=api model={llm.model}  endpoint={llm.base_url}")
+    approve = _interactive_approval if args.mode != "readonly" else None
+    agent = Agent(llm, workspace, policy=Policy(workspace, args.mode),
+                  max_steps=args.max_steps, trace_dir=args.trace_dir, approve=approve)
+    print(f"workspace={workspace}  mode={args.mode}")
+    result = agent.run(args.task)
+    print(f"\n--- result (steps={result.steps}, success={result.success}) ---")
+    print(result.final)
+    print(f"trace: {result.trace_path}")
+    return 0 if result.success else 1
+
+
+def _cmd_export(args: argparse.Namespace) -> int:
+    if not Path(args.trace).exists():
+        print(f"trace path not found: {args.trace}")
+        return 1
+    count = export_sft(args.trace, args.out)
+    print(f"exported {count} example(s) -> {args.out}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="sojourner", description="Sojourner local coding agent")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    run = sub.add_parser("run", help="run one task in the workspace")
+    run.add_argument("task", help="task description for the agent")
+    run.add_argument("--workspace", default=".", help="workspace directory (default: current)")
+    run.add_argument("--mode", choices=MODES, default="ask",
+                     help="readonly | ask (confirm writes) | auto (auto-approve workspace ops)")
+    run.add_argument("--model", default=None, help="model name for the endpoint")
+    run.add_argument("--base-url", default=None, help="OpenAI-compatible base URL")
+    run.add_argument("--api-key", default=None, help="API key (or env SOJOURNER_API_KEY)")
+    run.add_argument("--local-model", default=None,
+                     help="path to a merged local Sojourner checkpoint (fp16, CUDA)")
+    run.add_argument("--max-new-tokens", type=int, default=256, help="generation cap for --local-model")
+    run.add_argument("--max-steps", type=int, default=12)
+    run.add_argument("--trace-dir", default=None, help="where to write trace jsonl (default: <ws>/.sojourner/traces)")
+    run.set_defaults(func=_cmd_run)
+
+    export = sub.add_parser("export", help="export successful traces as SFT jsonl")
+    export.add_argument("trace", help="trace file or directory")
+    export.add_argument("-o", "--out", required=True)
+    export.set_defaults(func=_cmd_export)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

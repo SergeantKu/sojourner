@@ -1,0 +1,97 @@
+"""DeepSeek-R1 native tool-call transcript format.
+
+Shared by SFT rendering (train/train_lora.py), local inference
+(sojourner/local_hf.py) and unit tests. One consistent protocol:
+
+  prompt   : <|begin_of_sentence|>{system}<|User|>{task}<|Assistant|>
+  call     : <|tool_calls_begin|><|tool_call_begin|>function<|tool_sep|>{name}\\n```json\\n{args}\\n```<|tool_call_end|><|tool_calls_end|><|end_of_sentence|>
+  results  : <|tool_outputs_begin|><|tool_output_begin|>{result}<|tool_output_end|>...<|tool_outputs_end|><|end_of_sentence|>
+  answer   : <|Assistant|>{text}<|end_of_sentence|>
+"""
+
+from __future__ import annotations
+
+import json
+import re
+
+from .llm import ToolCall
+
+BOS = "<\uff5cbegin\u2581of\u2581sentence\uff5c>"
+EOS = "<\uff5cend\u2581of\u2581sentence\uff5c>"
+USER = "<\uff5cUser\uff5c>"
+ASSISTANT = "<\uff5cAssistant\uff5c>"
+TOOL_CALLS_BEGIN = "<\uff5ctool\u2581calls\u2581begin\uff5c>"
+TOOL_CALLS_END = "<\uff5ctool\u2581calls\u2581end\uff5c>"
+TOOL_CALL_BEGIN = "<\uff5ctool\u2581call\u2581begin\uff5c>"
+TOOL_CALL_END = "<\uff5ctool\u2581call\u2581end\uff5c>"
+TOOL_SEP = "<\uff5ctool\u2581sep\uff5c>"
+TOOL_OUTPUTS_BEGIN = "<\uff5ctool\u2581outputs\u2581begin\uff5c>"
+TOOL_OUTPUTS_END = "<\uff5ctool\u2581outputs\u2581end\uff5c>"
+TOOL_OUTPUT_BEGIN = "<\uff5ctool\u2581output\u2581begin\uff5c>"
+TOOL_OUTPUT_END = "<\uff5ctool\u2581output\u2581end\uff5c>"
+
+_CALL_RE = re.compile(
+    re.escape(TOOL_CALL_BEGIN) + r"function" + re.escape(TOOL_SEP)
+    + r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*\n?```json\s*\n?(.*?)\n?```\s*"
+    + re.escape(TOOL_CALL_END),
+    re.S,
+)
+
+
+def render_transcript(messages: list[dict], add_generation_prompt: bool = False) -> str:
+    out: list[str] = [BOS]
+    i = 0
+    while i < len(messages):
+        message = messages[i]
+        role = message.get("role")
+        if role == "system":
+            out.append(message.get("content") or "")
+        elif role == "user":
+            out.append(USER + (message.get("content") or ""))
+        elif role == "assistant":
+            calls = message.get("tool_calls") or []
+            text = message.get("content") or ""
+            if calls:
+                parts = [ASSISTANT + text + TOOL_CALLS_BEGIN]
+                for call in calls:
+                    fn = call.get("function", call)
+                    arguments = fn.get("arguments", "{}")
+                    if not isinstance(arguments, str):
+                        arguments = json.dumps(arguments, ensure_ascii=False)
+                    parts.append(TOOL_CALL_BEGIN + "function" + TOOL_SEP + f"{fn.get('name', '')}\n"
+                                 "```json\n" + arguments + "\n```" + TOOL_CALL_END)
+                parts.append(TOOL_CALLS_END + EOS)
+                out.append("".join(parts))
+            else:
+                out.append(ASSISTANT + text + EOS)
+        elif role == "tool":
+            outputs: list[str] = []
+            while i < len(messages) and messages[i].get("role") == "tool":
+                outputs.append(messages[i].get("content") or "")
+                i += 1
+            joined = "\n".join(TOOL_OUTPUT_BEGIN + output + TOOL_OUTPUT_END for output in outputs)
+            out.append(TOOL_OUTPUTS_BEGIN + joined + TOOL_OUTPUTS_END + EOS)
+            continue
+        i += 1
+    if add_generation_prompt:
+        out.append(ASSISTANT)
+    return "".join(out)
+
+
+def parse_assistant_text(text: str) -> tuple[str, list[ToolCall]]:
+    """Split generated text into plain content and parsed tool calls."""
+    text = text.split(EOS)[0]
+    marker = text.find(TOOL_CALLS_BEGIN)
+    head = text[:marker] if marker != -1 else text
+    head = head.replace("<think>", "").replace("</think>", "").strip()
+    calls: list[ToolCall] = []
+    for match in _CALL_RE.finditer(text):
+        name, raw = match.group(1), match.group(2).strip()
+        try:
+            arguments = json.loads(raw) if raw else {}
+        except json.JSONDecodeError:
+            arguments = {"_raw_arguments": raw}
+        if not isinstance(arguments, dict):
+            arguments = {"value": arguments}
+        calls.append(ToolCall(id=f"call_{len(calls) + 1}", name=name, arguments=arguments))
+    return head, calls
