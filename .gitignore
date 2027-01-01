@@ -7,7 +7,7 @@ models/
 checkpoints/
 runs/
 traces/
-demo_run/
+demo_run*/
 eval_runs/
 *.log
 *_log.txt

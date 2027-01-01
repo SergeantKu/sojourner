@@ -5,18 +5,19 @@ and distillation (for example deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B,
 MIT licensed). Training data comes from ``sojourner.trace export``: JSONL
 records of ``{"messages": [...]}`` captured from your own agent runs.
 
-Example (single 16 GB GPU):
+Example (single 6–16 GB GPU):
     python train/train_lora.py \
         --base deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B \
         --data data/sft.jsonl \
         --output checkpoints/sojourner-lora \
-        --qlora --epochs 2 --merge
+        --epochs 6 --val-ratio 0.15 --assistant-only --merge
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import random
 import sys
 from pathlib import Path
 
@@ -40,6 +41,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--batch-size", type=int, default=1)
     p.add_argument("--grad-accum", type=int, default=8)
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--val-ratio", type=float, default=0.0,
+                   help="held-out validation fraction (e.g. 0.15); eval loss is reported each epoch")
     p.add_argument("--max-samples", type=int, default=0, help="0 = use all")
     p.add_argument("--max-steps", type=int, default=-1, help="optimizer steps cap; -1 = use --epochs")
     p.add_argument("--qlora", action="store_true", help="load the base in 4-bit NF4 (needs bitsandbytes + CUDA)")
@@ -90,6 +93,18 @@ def render_text(tokenizer, messages: list[dict]) -> str:
     return "\n\n".join(parts) + "\n"
 
 
+def split_indices(count: int, val_ratio: float, seed: int) -> tuple[list[int], list[int]]:
+    """Deterministic train/val index split; empty val list when val_ratio <= 0."""
+    if val_ratio <= 0 or count < 2:
+        return list(range(count)), []
+    order = list(range(count))
+    random.Random(seed).shuffle(order)
+    val_count = min(count - 1, max(1, int(round(count * val_ratio))))
+    val = set(order[:val_count])
+    train = [i for i in range(count) if i not in val]
+    return train, sorted(val)
+
+
 def encode_example(tokenizer, messages: list[dict], max_len: int,
                    assistant_only: bool = False) -> tuple[list[int], list[int]]:
     """Return (input_ids, labels). With assistant_only, non-assistant tokens get label -100."""
@@ -136,6 +151,9 @@ def main() -> int:
     dataset = load_dataset("json", data_files=str(data_path), split="train")
     if args.max_samples > 0:
         dataset = dataset.select(range(min(args.max_samples, len(dataset))))
+    train_idx, val_idx = split_indices(len(dataset), args.val_ratio, args.seed)
+    raw_eval = dataset.select(val_idx) if val_idx else None
+    dataset = dataset.select(train_idx)
 
     native_format = TOOL_MARKER in (getattr(tokenizer, "chat_template", None) or "")
     if args.assistant_only and not native_format:
@@ -154,7 +172,10 @@ def main() -> int:
         return {"input_ids": ids, "labels": labels}
 
     dataset = dataset.map(tokenize, remove_columns=dataset.column_names)
-    print(f"loaded {len(dataset)} example(s) from {data_path}")
+    eval_dataset = None
+    if raw_eval is not None:
+        eval_dataset = raw_eval.map(tokenize, remove_columns=raw_eval.column_names)
+    print(f"loaded {len(dataset)} train / {len(eval_dataset) if eval_dataset else 0} val example(s) from {data_path}")
 
     use_cuda = torch.cuda.is_available()
     if not use_cuda:
@@ -215,6 +236,7 @@ def main() -> int:
         output_dir=str(output),
         num_train_epochs=args.epochs,
         max_steps=args.max_steps,
+        eval_strategy="epoch" if eval_dataset is not None else "no",
         per_device_train_batch_size=args.batch_size,
         gradient_accumulation_steps=args.grad_accum,
         learning_rate=args.lr,
@@ -233,7 +255,7 @@ def main() -> int:
     )
 
     trainer = Trainer(model=model, args=training_args, train_dataset=dataset,
-                      data_collator=collate)
+                      eval_dataset=eval_dataset, data_collator=collate)
     trainer.train()
     model.save_pretrained(str(output))
     tokenizer.save_pretrained(str(output))

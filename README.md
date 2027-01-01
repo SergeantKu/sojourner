@@ -9,9 +9,9 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 
 | 项目状态 | |
 | --- | --- |
-| 离线单测 | 14 项，全部通过（无需 API / GPU） |
+| 离线单测 | 18 项，全部通过（无需 API / GPU） |
 | 许可证 | MIT（代码、SFT 数据、适配器权重） |
-| 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，56 步 / 13.6 分钟 |
+| 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，72 步 / 15.1 分钟 |
 | 模型卡 | [MODEL_CARD.md](MODEL_CARD.md) |
 
 ## 特性
@@ -83,11 +83,11 @@ sojourner/
 ├── data/
 │   ├── seed_tasks.jsonl  #   8 个自拟沙箱任务，用于采集轨迹和评测
 │   ├── make_seed_sft.py  #   生成手写 SFT 数据（自产，无外部语料）
-│   └── sft.jsonl         #   14 条 Sojourner 工具调用对话
+│   └── sft.jsonl         #   28 条 Sojourner 工具调用对话
 ├── train/
-│   ├── train_lora.py     # LoRA / QLoRA SFT 训练脚本（支持 --merge）
+│   ├── train_lora.py     # LoRA / QLoRA SFT 训练脚本（支持 --merge / --val-ratio / --assistant-only）
 │   └── eval_agent.py     # 用 seed 任务跑端到端评测
-├── tests/                # 14 项离线单测（脚本化假模型，无需 API / GPU）
+├── tests/                # 18 项离线单测（脚本化假模型，无需 API / GPU）
 ├── MODEL_CARD.md         # Sojourner-1.5B 模型卡
 ├── CONTRIBUTING.md       # 贡献指南
 ├── pyproject.toml        # 可安装包定义（core 零依赖，train 为可选依赖组）
@@ -135,30 +135,23 @@ sojourner export traces -o data/sft.jsonl
 DeepSeek 官方明确允许蒸馏与商用；分发衍生模型时保留许可与版权声明、注明修改，并遵守其使用限制。
 
 ```bash
+# 推荐配置：assistant-only 损失 + 15% 验证集 + 合并权重（本仓库 v2 权重即由此命令产出）
 # 1.5B 全量 fp16 LoRA 可在 6GB 显存跑（实测见下）；7B+ 建议用 --qlora 且 16GB 以上显存
 python train/train_lora.py \
     --base deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B \
     --data data/sft.jsonl \
     --output checkpoints/sojourner-lora \
-    --epochs 8 --lr 1.5e-4 --lora-r 16 --lora-alpha 32 \
-    --max-len 960 --batch-size 1 --grad-accum 2 --merge
+    --epochs 6 --lr 1.5e-4 --lora-r 16 --lora-alpha 32 \
+    --max-len 960 --batch-size 1 --grad-accum 2 \
+    --val-ratio 0.15 --assistant-only --merge
 ```
 
 产物：`checkpoints/sojourner-lora`（适配器，约 82MB）与 `checkpoints/sojourner-lora-merged`
 （合并后的 fp16 权重，约 3.4GB，即 Sojourner 模型）。也可以先单独训练、再自行用 PEFT 合并（见 `MODEL_CARD.md`）。
 
-```bash
-# 推荐：加 --assistant-only，只在 assistant 输出（文本 + 工具调用）上计算损失，提示词与工具结果 token 置 -100
-# 实测：14 步 / 198.9 秒 / loss 1.45（2 轮快速验证）；未开启时等价于对整段序列算损失（上文 8 轮实测）
-python train/train_lora.py \
-    --base deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B --data data/sft.jsonl \
-    --output checkpoints/sojourner-lora --epochs 8 --lr 1.5e-4 \
-    --lora-r 16 --lora-alpha 32 --max-len 960 --batch-size 1 --grad-accum 2 \
-    --assistant-only --merge
-```
-
-`--assistant-only` 依赖 `native_format.render_segments` 的分段渲染（仅支持 DeepSeek 原生格式的 tokenizer），
-原生格式下可训练 token 占比为 14%–48%（中位 42%），其余样本片段不产生梯度。
+- `--assistant-only`：只在 assistant 输出（文本 + 工具调用）上计算损失，提示词与工具结果 token 的 label 置 `-100`。
+  依赖 `native_format.render_segments` 的分段渲染，仅支持 DeepSeek 原生格式的 tokenizer；可训练 token 占比 14%–48%（中位 42%）。
+- `--val-ratio 0.15`：按 `--seed` 确定性切出验证集，每轮结束打印 `eval_loss`。
 
 > 训练要点：DeepSeek-R1 自带的 chat template 只在助手消息 `content=None` 时才渲染 `tool_calls`，
 > 且多轮工具输出会被插到同一轮的多条调用之间。因此 `train_lora.py` 改用
@@ -173,29 +166,30 @@ python train/train_lora.py \
 验证环境：Windows + Driver 582.78；PyTorch `2.7.1+cu126`；transformers `4.53.2`、peft `0.16.0`、
 datasets `3.6.0`、accelerate `1.9.0`；底座 `DeepSeek-R1-Distill-Qwen-1.5B`（MIT，bf16 权重 3.55GB）。
 
-实测命令与结果：
+实测命令（即上面「训练 Sojourner」的推荐命令）：
 
 ```bash
 PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:64 python -u train/train_lora.py \
   --base models/DeepSeek-R1-Distill-Qwen-1.5B --data data/sft.jsonl \
-  --output checkpoints/sojourner-lora --epochs 8 --lr 1.5e-4 \
-  --lora-r 16 --lora-alpha 32 --max-len 960 --batch-size 1 --grad-accum 2 --merge
+  --output checkpoints/sojourner-lora --epochs 6 --lr 1.5e-4 \
+  --lora-r 16 --lora-alpha 32 --max-len 960 --batch-size 1 --grad-accum 2 \
+  --val-ratio 0.15 --assistant-only --merge
 ```
 
-- 可训练参数 18,464,768 / 1,795,552,768（1.03%）；56 步、818.6 秒（约 13.6 分钟）
-- 平均 train_loss 0.864（首步 2.43，第 3 轮起降到 0.5 左右，末步 0.338）
+- 数据：28 条样本按 seed 42 切成 24 训练 / 4 验证；可训练参数 18,464,768 / 1,795,552,768（1.03%）
+- **72 步、906.4 秒（约 15.1 分钟）**；train_loss 0.624
+- eval_loss 逐轮：0.887 → 0.503 → 0.450 → 0.443 → 0.451 → 0.454（第 4 轮最佳，后两轮略过拟合）
 - 显存峰值约 6.0GB（贴近 6GB 上限，WDDM 有少量溢出）
-- 原始生成能稳定输出 `<｜tool▁calls▁begin｜>…function<｜tool▁sep｜>write_file` + JSON 参数；对未见过的任务也先发出
-  `write_file` 调用（但参数内容质量有限）
-- 本地 Agent 端到端（`demo_run/`）：模型 3 步完成 `write_file → run_shell(python hello.py) → finish`，
-  输出 `hello from Sojourner`，全程约 30 秒
+- 本地 Agent 端到端（`--local-model`，`mode=auto`，单次约 30 秒）：
+  - `Create hello.py that prints 'hello from Sojourner' and run it.` → 3 步成功：`write_file → run_shell`（返回 `hello from Sojourner`）`→ finish`
+  - 未见的 `Create notes.txt containing the line alpha, then print its contents.` → 3 步成功写出 `notes.txt`（`write_file` 调用了两次后 `finish`，参数正确，但没有执行打印校验）
 
 ## 已知局限
 
-- 14 条样本只能让模型记住工具调用协议与几个模板化任务，**泛化很弱，不是通用编程模型**；
-  要得到真正可用的 Sojourner，需要按上文采集几十到几百条真实轨迹、加入 held-out 验证集并配合 `--assistant-only` 训练。
-- 已提供 `--assistant-only` 损失掩码（实测 2 轮 14 步、198.9 秒、loss 1.45，仅支持 DeepSeek 原生格式的 tokenizer），
-  但仓库里的 `checkpoints/` 权重仍是用全序列损失训练出来的；训练脚本要求在 transformers < 5 上运行。
+- 28 条样本只能让模型记住工具调用协议与一批模板化任务，**泛化很弱，不是通用编程模型**；
+  要得到真正可用的 Sojourner，需要按上文采集几十到几百条真实轨迹、扩大 held-out 验证集并配合 `--assistant-only` 训练。
+- 验证集只有 4 条，eval_loss 在第 4 轮后略有回升；当前发布权重取第 6 轮，尚未做按验证集选最优 checkpoint 的早停。
+- `--assistant-only` 仅支持 DeepSeek 原生格式的 tokenizer；训练脚本要求在 transformers < 5 上运行。
 - 本地推理为贪心解码、fp16、单卡加载，6GB 显存下 `1.5B` 可用；更大的底座请用 `--qlora` 并准备更大显存。
 
 ## 发布模型到 Hugging Face（可选）

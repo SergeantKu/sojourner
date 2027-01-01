@@ -58,6 +58,16 @@ class RenderTests(unittest.TestCase):
         self.assertIn("function<｜tool▁sep｜>write_file\n```json\n", text)
         self.assertLess(text.index("write_file\n```json"), text.index("<｜tool▁outputs▁begin｜>"))
 
+    def test_split_indices_is_deterministic_and_disjoint(self):
+        train, val = train_lora.split_indices(28, 0.15, 42)
+        self.assertEqual(len(val), 4)
+        self.assertEqual(len(train), 24)
+        self.assertEqual(sorted(train + val), list(range(28)))
+        self.assertFalse(set(train) & set(val))
+        self.assertEqual((train, val), train_lora.split_indices(28, 0.15, 42))
+        self.assertEqual(train_lora.split_indices(28, 0.0, 42), (list(range(28)), []))
+        self.assertEqual(len(train_lora.split_indices(3, 0.9, 7)[1]), 2)  # always keeps >=1 train example
+
     def test_prefers_tokenizer_template(self):
         class Tok:
             def apply_chat_template(self, messages, tokenize=False, add_generation_prompt=False):

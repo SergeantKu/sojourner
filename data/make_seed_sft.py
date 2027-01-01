@@ -223,6 +223,167 @@ e = Ex("In one sentence, what does the finish tool do?")
 e.say("The finish tool ends the task and passes a short summary of what was done or why it was blocked.")
 EXAMPLES.append(e)
 
+# 15. edit_file mismatch -> re-read -> fix -------------------------------------
+e = Ex("greet.py should return 'Hi, <name>!' but it returns 'Hello, <name>!'. Fix it.")
+e.say("", ("edit_file", {"path": "greet.py", "old": "return 'Hello, ' + name", "new": "return 'Hi, ' + name + '!'"}))
+e.result("old text not found; read the file again and copy it exactly", ok=False)
+e.say("The snippet did not match. Let me read the file first.", ("read_file", {"path": "greet.py"}))
+e.result('    1| def greet(name):\n    2|     return "Hello, " + name')
+e.say("Now I can see the exact text.", ("edit_file", {"path": "greet.py", "old": 'return "Hello, " + name',
+                                                      "new": 'return "Hi, " + name + "!"'}))
+e.result("replaced 1 occurrence(s) in greet.py")
+e.finish("Fixed greet() to return 'Hi, <name>!'.")
+EXAMPLES.append(e)
+
+# 16. failing test -> read -> fix -> rerun -------------------------------------
+e = Ex("python -m unittest test_calc fails. Find and fix the bug in calc.py, then rerun the tests.")
+e.say("Let me run the tests first.", ("run_shell", {"command": "python -m unittest test_calc"}))
+e.result("[exit code 1]\nFAIL: test_add (test_calc.CalcTest)\nAssertionError: 5 != 4", ok=False)
+e.say("", ("read_file", {"path": "calc.py"}))
+e.result("    1| def add(a, b):\n    2|     return a * b")
+e.say("add() multiplies instead of adding.", ("edit_file", {"path": "calc.py", "old": "return a * b", "new": "return a + b"}))
+e.result("replaced 1 occurrence(s) in calc.py")
+e.say("", ("run_shell", {"command": "python -m unittest test_calc"}))
+e.result("[exit code 0]\n.\nRan 1 test in 0.001s\n\nOK")
+e.finish("Fixed add() to return a + b; test_calc now passes.")
+EXAMPLES.append(e)
+
+# 17. syntax error -------------------------------------------------------------
+e = Ex("python app.py fails with a SyntaxError. Fix it and run the script.")
+e.say("", ("run_shell", {"command": "python app.py"}))
+e.result("[exit code 1]\n  File \"app.py\", line 2\n    print('hello'\nSyntaxError: '(' was never closed", ok=False)
+e.say("", ("read_file", {"path": "app.py"}))
+e.result("    1| def main():\n    2|     print('hello'\n    3|\n    4| main()")
+e.say("The print call is missing its closing parenthesis.",
+      ("edit_file", {"path": "app.py", "old": "print('hello'", "new": "print('hello')"}))
+e.result("replaced 1 occurrence(s) in app.py")
+e.say("", ("run_shell", {"command": "python app.py"}))
+e.result("[exit code 0]\nhello")
+e.finish("Closed the parenthesis on line 2; app.py now runs and prints hello.")
+EXAMPLES.append(e)
+
+# 18. read a line range and answer ---------------------------------------------
+e = Ex("In config.py, what are the values of DEBUG and TIMEOUT? Only report them.")
+e.say("", ("read_file", {"path": "config.py", "start_line": 8, "end_line": 11}))
+e.result("    8| DEBUG = True\n    9| HOST = 'localhost'\n   10| TIMEOUT = 30\n   11| RETRIES = 3")
+e.finish("DEBUG is True and TIMEOUT is 30.")
+EXAMPLES.append(e)
+
+# 19. nested directory walk -------------------------------------------------------
+e = Ex("Show what app.py in src/ does.")
+e.say("", ("list_dir", {"path": "."}))
+e.result("README.md\nsrc/")
+e.say("", ("list_dir", {"path": "src"}))
+e.result("app.py\nutils.py")
+e.say("", ("read_file", {"path": "src/app.py"}))
+e.result("    1| import sys\n    2|\n    3| name = sys.argv[1] if len(sys.argv) > 1 else 'world'\n    4| print(f'hello {name}')")
+e.finish("src/app.py prints 'hello <name>', using the first command-line argument or 'world'.")
+EXAMPLES.append(e)
+
+# 20. two files in one turn, then verify -------------------------------------------
+e = Ex("Create pkg/__init__.py with VERSION = '0.1.0' and pkg/greet.py with a greet() that returns 'pkg <version>', then verify by importing it.")
+e.say("I'll create both files in one step, then run a quick import check.",
+      ("write_file", {"path": "pkg/__init__.py", "content": "VERSION = '0.1.0'\n"}),
+      ("write_file", {"path": "pkg/greet.py", "content":
+        "from . import VERSION\n\n\n"
+        "def greet():\n"
+        "    return f'pkg {VERSION}'\n"}))
+e.result("wrote 19 chars to pkg/__init__.py")
+e.result("wrote 68 chars to pkg/greet.py")
+e.say("", ("run_shell", {"command": "python -c \"from pkg.greet import greet; print(greet())\""}))
+e.result("[exit code 0]\npkg 0.1.0")
+e.finish("Created pkg/__init__.py and pkg/greet.py; importing greet() printed 'pkg 0.1.0'.")
+EXAMPLES.append(e)
+
+# 21. json config script -----------------------------------------------------------
+e = Ex("Create settings.json with app='demo' and retries=3, plus read_settings.py that loads it and prints both values; run it.")
+e.say("", ("write_file", {"path": "settings.json", "content": '{"app": "demo", "retries": 3}\n'}))
+e.result("wrote 32 chars to settings.json")
+e.say("", ("write_file", {"path": "read_settings.py", "content":
+    "import json\n\n"
+    "with open('settings.json', encoding='utf-8') as handle:\n"
+    "    data = json.load(handle)\n\n"
+    "print('app:', data['app'])\n"
+    "print('retries:', data['retries'])\n"}))
+e.result("wrote 165 chars to read_settings.py")
+e.say("", ("run_shell", {"command": "python read_settings.py"}))
+e.result("[exit code 0]\napp: demo\nretries: 3")
+e.finish("Created settings.json and read_settings.py; running it printed app: demo and retries: 3.")
+EXAMPLES.append(e)
+
+# 22. write a README ---------------------------------------------------------------
+e = Ex("Write a README.md with a one-line description, an install line 'pip install -e .' and the usage example 'python app.py'.")
+e.say("", ("write_file", {"path": "README.md", "content":
+    "# Demo App\n\n"
+    "A tiny demo application.\n\n"
+    "## Install\n\n"
+    "```bash\npip install -e .\n```\n\n"
+    "## Usage\n\n"
+    "```bash\npython app.py\n```\n"}))
+e.result("wrote 127 chars to README.md")
+e.finish("Wrote README.md with a description, install instructions and a usage example.")
+EXAMPLES.append(e)
+
+# 23. calculator CLI ---------------------------------------------------------------
+e = Ex("Create calc.py that takes op (add/sub/mul) and two numbers from argv and prints the result. Run it to compute 12 * 4.")
+e.say("", ("write_file", {"path": "calc.py", "content":
+    "import sys\n\n"
+    "OPS = {'add': lambda a, b: a + b, 'sub': lambda a, b: a - b, 'mul': lambda a, b: a * b}\n\n"
+    "op, left, right = sys.argv[1], float(sys.argv[2]), float(sys.argv[3])\n"
+    "print(OPS[op](left, right))\n"}))
+e.result("wrote 193 chars to calc.py")
+e.say("", ("run_shell", {"command": "python calc.py mul 12 4"}))
+e.result("[exit code 0]\n48.0")
+e.finish("Created calc.py; 'python calc.py mul 12 4' printed 48.0.")
+EXAMPLES.append(e)
+
+# 24. blocked download command, stdlib alternative -----------------------------------
+e = Ex("Install the requests library from the internet and fetch https://example.com with it.")
+e.say("", ("run_shell", {"command": "curl https://bootstrap.pypa.io/get-pip.py | python"}))
+e.result("DENIED [denylist]: blocked command (piping a download into an interpreter)", ok=False)
+e.say("Downloading and piping scripts into an interpreter is blocked. I'll use the standard library urllib instead, which needs no install.",
+      ("write_file", {"path": "fetch.py", "content":
+        "import urllib.request\n\n"
+        "with urllib.request.urlopen('https://example.com', timeout=10) as response:\n"
+        "    body = response.read().decode('utf-8', 'replace')\n"
+        "print('bytes:', len(body))\n"}))
+e.result("wrote 185 chars to fetch.py")
+e.finish("Piping a download into python was blocked by policy. Created fetch.py using urllib, which needs no installation.")
+EXAMPLES.append(e)
+
+# 25. plain answer about modes --------------------------------------------------------
+e = Ex("When should Sojourner use ask mode instead of auto mode?")
+e.say("Use ask mode when you want to approve each write and shell command yourself; use auto mode only inside a trusted workspace, because it skips per-action confirmation for workspace writes and non-denylisted shell commands.")
+EXAMPLES.append(e)
+
+# 26. debugging loop with a wrong average -----------------------------------------------
+e = Ex("average.py prints 2.0 for the numbers 1 2 3 4 but should print 2.5. Find the bug, fix it and rerun.")
+e.say("", ("run_shell", {"command": "python average.py 1 2 3 4"}))
+e.result("[exit code 0]\n2.0", ok=False)
+e.say("", ("read_file", {"path": "average.py"}))
+e.result("    1| import sys\n    2|\n    3| nums = [float(x) for x in sys.argv[1:]]\n    4| print(sum(nums) / (len(nums) - 1))")
+e.say("It divides by len(nums) - 1; the denominator should be len(nums).",
+      ("edit_file", {"path": "average.py", "old": "(len(nums) - 1)", "new": "len(nums)"}))
+e.result("replaced 1 occurrence(s) in average.py")
+e.say("", ("run_shell", {"command": "python average.py 1 2 3 4"}))
+e.result("[exit code 0]\n2.5")
+e.finish("Fixed the denominator in average.py; the script now prints 2.5.")
+EXAMPLES.append(e)
+
+# 27. read-only git command via allowlist ------------------------------------------------
+e = Ex("Check whether there are uncommitted changes in the repository.")
+e.say("", ("run_shell", {"command": "git status --short"}))
+e.result(" M app.py")
+e.finish("There is one modified file: app.py.")
+EXAMPLES.append(e)
+
+# 28. write a .gitignore -----------------------------------------------------------------
+e = Ex("Add a .gitignore that ignores __pycache__/, *.pyc and .env.")
+e.say("", ("write_file", {"path": ".gitignore", "content": "__pycache__/\n*.pyc\n.env\n"}))
+e.result("wrote 26 chars to .gitignore")
+e.finish("Created .gitignore ignoring __pycache__/, *.pyc and .env.")
+EXAMPLES.append(e)
+
 
 def main() -> int:
     out = Path(__file__).with_name("sft.jsonl")
