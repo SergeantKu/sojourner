@@ -39,7 +39,10 @@ train = [
 sojourner = "sojourner.cli:main"
 
 [tool.setuptools]
-packages = ["sojourner"]
+packages = ["sojourner", "sojourner.web"]
+
+[tool.setuptools.package-data]
+sojourner = ["web/static/*"]
 
 [project.urls]
 Homepage = "https://github.com/SergeantKu/sojourner"

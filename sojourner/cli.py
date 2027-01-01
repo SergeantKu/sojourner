@@ -97,6 +97,28 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_web(args: argparse.Namespace) -> int:
+    import os
+    from .web.server import build_server
+
+    port = args.port if args.port is not None else int(os.environ.get("PORT", 8766))
+    host = args.host or os.environ.get("HOST", "0.0.0.0" if os.environ.get("PORT") else "127.0.0.1")
+    httpd = build_server(host=host, port=port)
+    url = f"http://127.0.0.1:{port}/"
+    print(f"Sojourner AI web: http://{host}:{port}/  (domain=sojournerai.com)", flush=True)
+    if args.open:
+        import threading
+        import webbrowser
+        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\nstopped")
+    finally:
+        httpd.server_close()
+    return 0
+
+
 def _cmd_evolve(args: argparse.Namespace) -> int:
     from .evolution import EvolutionConfig, evolve
 
@@ -177,6 +199,12 @@ def build_parser() -> argparse.ArgumentParser:
     launch = sub.add_parser("launch", help="one-command desktop launch: local model + chat UI in a browser")
     add_serve_args(launch, "checkpoints/sojourner-lora-merged")
     launch.set_defaults(func=_cmd_serve, open=True)
+
+    web = sub.add_parser("web", help="serve the Sojourner AI web app (sojournerai.com)")
+    web.add_argument("--host", default=None, help="bind address (default: PORT env -> 0.0.0.0, else 127.0.0.1)")
+    web.add_argument("--port", type=int, default=None, help="port (default: PORT env or 8766)")
+    web.add_argument("--open", action="store_true", help="open the web app in a browser")
+    web.set_defaults(func=_cmd_web)
 
     evolve = sub.add_parser("evolve", help="run environment-verified self-evolution cycles")
     evolve.add_argument("--cycles", type=int, default=1, help="number of cycles to run")

@@ -20,7 +20,7 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 
 | 项目状态 | |
 | --- | --- |
-| 离线单测 | 60 项，全部通过（无需 API / GPU） |
+| 离线单测 | 67 项，全部通过（无需 API / GPU） |
 | 作者 | Shaojun Gu |
 | 许可证 | MIT（代码、SFT 数据、适配器权重） |
 | 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，84 步 / 16.8 分钟 |
@@ -98,7 +98,10 @@ sojourner/
 │   ├── evolution.py      #   环境验证式自进化引擎（合成、验证、去重、训练、评测、晋升门）
 │   ├── serve.py          #   本地 OpenAI 兼容 HTTP 服务（stdlib，零平台 token）
 │   ├── ui.py             #   自包含本地聊天页（无 CDN、无外部请求）
-│   └── cli.py            #   命令行入口：run / export / serve / launch / evolve
+│   ├── cli.py            #   命令行入口：run / export / serve / launch / web / evolve
+│   └── web/              #   网页版后端与静态资源（stdlib，sojournerai.com）
+│       ├── server.py     #   单端口 HTTP 服务：静态资源 / 会话存储 / SSE 代理
+│       └── static/       #   index.html / styles.css / app.js / logo.svg / manifest
 ├── data/
 │   ├── seed_tasks.jsonl  #   8 个自拟沙箱任务，用于采集轨迹和评测
 │   ├── make_seed_sft.py  #   生成手写 SFT 数据（自产，无外部语料）
@@ -119,7 +122,7 @@ sojourner/
 ├── scripts/
 │   └── publish_github.py # 一键创建公开 GitHub 仓库并推送（需自己的 token）
 ├── evolution/           # 自进化状态、逐轮历史与产物（git 忽略）
-├── tests/                # 60 项离线单测（脚本化假模型，无需 API / GPU）
+├── tests/                # 67 项离线单测（脚本化假模型，无需 API / GPU）
 ├── MODEL_CARD.md         # Sojourner-1.5B 模型卡
 ├── CONTRIBUTING.md       # 贡献指南
 ├── pyproject.toml        # 可安装包定义（core 零依赖，train 为可选依赖组）
@@ -135,6 +138,27 @@ sojourner/
 | 循环 + 步数上限 + 显式收尾 | `agent.py`：每一步记录 assistant 回复与工具结果，必须调用 `finish` 才算成功 |
 | 上下文变长后压缩旧工具输出 | `agent.py::_compact` |
 | 把运行过程沉淀为训练数据 | `trace.py`：每次运行写 JSONL 轨迹，成功运行可导出 `{"messages": [...]}` |
+
+## 网页版 Sojourner AI（sojournerai.com）
+
+一个完整的 AI 平台式网页前端，纯标准库后端 + 零依赖前端，单端口即可部署：
+
+```bash
+sojourner web --port 8766            # 或 python -m sojourner.web.server
+# 部署环境：PORT=8766 HOST=0.0.0.0 python -m sojourner.web.server
+```
+
+浏览器打开 `http://127.0.0.1:8766/`；品牌域名为 **sojournerai.com**（`<link rel="canonical">`、标题、manifest、图标均已配置）。
+
+**功能**：多会话管理（新建/搜索/置顶/重命名/删除）、Markdown 与代码块一键复制、SSE 流式输出与停止生成、重新生成/编辑消息、工具调用折叠展示、提示词库与 `/` 斜杠指令、文本/代码文件附加上下文、Markdown/JSON 导入导出、深浅主题、快捷键（⌘K 搜索 / Alt+N 新对话 / Esc 停止）、PWA manifest、移动端适配。
+
+**后端模式**（设置里可随时切换）：
+- `auto`：优先连接本机 `sojourner launch --port 8765` 的真实本地模型；不可用时退到**明确标注的演示模式**，绝不偷偷调用付费 API；
+- `local`：直连本地 Sojourner OpenAI 兼容服务，零 token、无限免费；
+- `custom`：任意 OpenAI 兼容接口（API Key 仅存浏览器 localStorage，不写入服务器）；
+- `demo`：无需模型，用于预览完整交互。
+
+**域名绑定**：把 `sojournerai.com`（以及可选的 `www`）的 DNS 解析指向部署服务的公网 IP 或 CNAME 到托管平台分配的域名，再在托管平台添加该自定义域名并开启 HTTPS。本仓库不代管域名注册与 DNS 记录。
 
 ## 本地模型服务（零 token、无限使用）
 

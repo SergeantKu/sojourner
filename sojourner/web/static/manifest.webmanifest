@@ -1,0 +1,13 @@
+{
+  "name": "Sojourner AI",
+  "short_name": "Sojourner",
+  "description": "开源、本地优先的 AI 助手 · sojournerai.com",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0c0f17",
+  "theme_color": "#0c0f17",
+  "icons": [
+    { "src": "/static/logo.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

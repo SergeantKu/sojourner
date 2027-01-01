@@ -1,0 +1,716 @@
+/* Sojourner AI · sojournerai.com — dependency-free web client */
+(() => {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  ));
+
+  const DEFAULTS = {
+    backend: 'auto',
+    model: 'sojourner-1.5b',
+    local_url: 'http://127.0.0.1:8765/v1',
+    api_base: '',
+    api_key: '',
+    system_prompt: '',
+    temperature: 0.7,
+    max_tokens: 1024,
+    top_p: 0.95,
+  };
+
+  const state = {
+    config: null,
+    convs: [],
+    currentId: null,
+    messages: [],
+    settings: { ...DEFAULTS },
+    theme: localStorage.getItem('soj_theme') || 'dark',
+    streaming: false,
+    abort: null,
+    search: '',
+    pendingFiles: [],
+    slashIndex: 0,
+  };
+
+  // -------------------------------------------------------------------------
+  // Markdown (safe: HTML escaped before formatting)
+  // -------------------------------------------------------------------------
+  function inlineMd(s) {
+    let t = esc(s);
+    t = t.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+    t = t.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+    t = t.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+    t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+      '<a href="$2" target="_blank" rel="noopener">$1</a>');
+    return t;
+  }
+
+  function renderMd(text) {
+    const parts = String(text || '').split(/```(\w*)\n?([\s\S]*?)```/g);
+    let out = '';
+    for (let i = 0; i < parts.length; i += 3) {
+      out += renderBlocks(parts[i]);
+      if (i + 2 < parts.length) {
+        const lang = (parts[i + 1] || 'text').slice(0, 20);
+        const code = esc(parts[i + 2].replace(/\n$/, ''));
+        out += `<div class="code-head"><span>${esc(lang)}</span>`
+          + `<button class="copy-code" type="button">复制</button></div>`
+          + `<pre><code>${code}</code></pre>`;
+      }
+    }
+    return out || '<span class="typing"></span>';
+  }
+
+  function renderBlocks(text) {
+    const lines = text.split('\n');
+    let html = '', i = 0;
+    const flushList = (ordered) => {
+      const tag = ordered ? 'ol' : 'ul';
+      let items = '';
+      while (i < lines.length && (ordered ? /^\s*\d+\.\s/.test(lines[i]) : /^\s*[-*+]\s/.test(lines[i]))) {
+        items += `<li>${inlineMd(lines[i].replace(ordered ? /^\s*\d+\.\s/ : /^\s*[-*+]\s/, ''))}</li>`;
+        i++;
+      }
+      return `<${tag}>${items}</${tag}>`;
+    };
+    while (i < lines.length) {
+      const line = lines[i];
+      if (!line.trim()) { i++; continue; }
+      if (/^\s*---+\s*$/.test(line)) { html += '<hr>'; i++; continue; }
+      const h = line.match(/^(#{1,4})\s+(.*)$/);
+      if (h) { const n = h[1].length; html += `<h${n}>${inlineMd(h[2])}</h${n}>`; i++; continue; }
+      if (/^\s*>\s?/.test(line)) {
+        const buf = [];
+        while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+          buf.push(lines[i].replace(/^\s*>\s?/, '')); i++;
+        }
+        html += `<blockquote>${renderBlocks(buf.join('\n'))}</blockquote>`; continue;
+      }
+      if (/^\s*[-*+]\s/.test(line)) { html += flushList(false); continue; }
+      if (/^\s*\d+\.\s/.test(line)) { html += flushList(true); continue; }
+      // Simple markdown table
+      if (line.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:|-]+\|?\s*$/.test(lines[i + 1])) {
+        const cells = (r) => r.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+        const head = cells(line); i += 2;
+        let rows = '';
+        while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
+          rows += '<tr>' + cells(lines[i]).map((c) => `<td>${inlineMd(c)}</td>`).join('') + '</tr>'; i++;
+        }
+        html += '<table><thead><tr>' + head.map((c) => `<th>${inlineMd(c)}</th>`).join('') +
+          '</tr></thead><tbody>' + rows + '</tbody></table>';
+        continue;
+      }
+      const buf = [];
+      while (i < lines.length && lines[i].trim() && !/^(#{1,4}\s|>\s?|\s*[-*+]\s|\s*\d+\.\s|\s*---+\s*$)/.test(lines[i])) {
+        buf.push(lines[i]); i++;
+      }
+      html += `<p>${inlineMd(buf.join(' '))}</p>`;
+    }
+    return html;
+  }
+
+  // -------------------------------------------------------------------------
+  // Helpers
+  // -------------------------------------------------------------------------
+  function toast(msg, isErr = false) {
+    const el = document.createElement('div');
+    el.className = 'toast' + (isErr ? ' err' : '');
+    el.textContent = msg;
+    $('toastWrap').appendChild(el);
+    setTimeout(() => el.remove(), 3200);
+  }
+
+  function saveSettings() {
+    localStorage.setItem('soj_settings', JSON.stringify(state.settings));
+    updateBackendBadge();
+  }
+
+  function updateBackendBadge() {
+    const b = state.settings.backend;
+    const labels = { auto: '自动 · 本地优先', local: '本地模型', custom: '自定义 API', demo: '演示模式' };
+    $('backendLabel').textContent = labels[b] || b;
+    $('backendBadge').querySelector('.dot').className = 'dot ' + (b === 'demo' ? 'demo' : 'on');
+    $('modelMeta').textContent = state.settings.model || 'sojourner-1.5b';
+  }
+
+  function currentTitle() {
+    return state.convs.find((c) => c.id === state.currentId)?.title || '新对话';
+  }
+
+  function groupDate(iso) {
+    if (!iso) return '更早';
+    const d = new Date(iso), now = new Date();
+    const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const diff = (day(now) - day(d)) / 86400000;
+    if (diff <= 0) return '今天';
+    if (diff === 1) return '昨天';
+    if (diff < 7) return '近 7 天';
+    return '更早';
+  }
+
+  async function api(url, opts = {}) {
+    const resp = await fetch(url, opts);
+    const text = await resp.text();
+    let data;
+    try { data = JSON.parse(text); } catch { throw new Error(text.slice(0, 200) || `HTTP ${resp.status}`); }
+    if (!resp.ok) throw new Error(data.error?.message || `HTTP ${resp.status}`);
+    return data;
+  }
+
+  // -------------------------------------------------------------------------
+  // Conversations
+  // -------------------------------------------------------------------------
+  function renderConvList() {
+    const q = state.search.trim().toLowerCase();
+    const list = state.convs.filter((c) => !q || c.title.toLowerCase().includes(q));
+    const el = $('convList');
+    if (!list.length) {
+      el.innerHTML = `<div class="empty-list">${q ? '没有匹配的对话' : '还没有对话，点「新对话」开始'}</div>`;
+      return;
+    }
+    const groups = new Map();
+    for (const c of list) {
+      const g = c.pinned ? '置顶' : groupDate(c.updated_at);
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(c);
+    }
+    el.innerHTML = ['置顶', '今天', '昨天', '近 7 天', '更早'].map((g) => {
+      const items = groups.get(g);
+      if (!items?.length) return '';
+      return `<div class="conv-group">${g}</div>` + items.map((c) => `
+        <div class="conv-item ${c.id === state.currentId ? 'active' : ''}" data-id="${esc(c.id)}">
+          <span class="conv-title">${c.pinned ? '<span class="pinned">★</span> ' : ''}${esc(c.title)}</span>
+          <span class="conv-actions">
+            <button class="mini" data-act="pin" title="置顶">★</button>
+            <button class="mini" data-act="rename" title="重命名">✎</button>
+            <button class="mini" data-act="delete" title="删除">✕</button>
+          </span>
+        </div>`).join('');
+    }).join('');
+  }
+
+  async function refreshConvs() {
+    try {
+      const data = await api('/api/conversations');
+      state.convs = data.conversations || [];
+      renderConvList();
+    } catch (e) { toast('读取会话失败：' + e.message, true); }
+  }
+
+  async function saveConversation() {
+    if (!state.currentId || !state.messages.length) return;
+    const firstUser = state.messages.find((m) => m.role === 'user')?.content || '';
+    const title = firstUser.replace(/\s+/g, ' ').slice(0, 24) || '新对话';
+    const existing = state.convs.find((c) => c.id === state.currentId);
+    try {
+      await api('/api/conversations', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: state.currentId, title: existing?.title && existing.title !== '新对话' ? existing.title : title,
+          pinned: existing?.pinned || false, model: state.settings.model, messages: state.messages,
+        }),
+      });
+      await refreshConvs();
+    } catch (e) { /* local state still intact */ }
+  }
+
+  async function newChat() {
+    if (state.streaming) stopStream();
+    state.currentId = null;
+    state.messages = [];
+    $('messages').innerHTML = '';
+    $('welcome').classList.remove('hidden');
+    $('chatTitle').textContent = '新对话';
+    renderConvList();
+    $('input').focus();
+  }
+
+  async function openConversation(id) {
+    if (state.streaming) stopStream();
+    try {
+      const data = await api('/api/conversations/' + encodeURIComponent(id));
+      const conv = data.conversation;
+      state.currentId = conv.id;
+      state.messages = conv.messages || [];
+      $('welcome').classList.add('hidden');
+      $('messages').innerHTML = '';
+      for (const m of state.messages) renderMessage(m);
+      $('chatTitle').textContent = conv.title || '新对话';
+      renderConvList();
+      scrollBottom();
+      if (window.innerWidth <= 800) $('app').classList.add('sidebar-off');
+    } catch (e) { toast('打开对话失败：' + e.message, true); }
+  }
+
+  // -------------------------------------------------------------------------
+  // Message rendering
+  // -------------------------------------------------------------------------
+  function messageHeader(role, meta) {
+    const avatar = role === 'assistant'
+      ? '<img src="/static/logo.svg" alt="S">'
+      : '你';
+    return `<div class="avatar">${avatar}</div>`;
+  }
+
+  function toolHtml(toolCalls) {
+    if (!toolCalls?.length) return '';
+    return `<details class="tool-box"><summary>⚙ ${toolCalls.length} 次工具调用</summary><pre>${
+      esc(toolCalls.map((c) => c.function?.name + ' ' + (c.function?.arguments || '')).join('\n'))}</pre></details>`;
+  }
+
+  function renderMessage(m) {
+    const row = document.createElement('div');
+    row.className = 'msg ' + m.role;
+    row.dataset.role = m.role;
+    const actions = m.role === 'user'
+      ? '<button data-act="edit">编辑</button><button data-act="copy">复制</button>'
+      : '<button data-act="copy">复制</button><button data-act="regen">重新生成</button>';
+    row.innerHTML = `${messageHeader(m.role)}<div class="msg-col">
+      <div class="bubble"><div class="md">${renderMd(m.content || '')}</div>${toolHtml(m.tool_calls)}</div>
+      <div class="msg-meta"><span>${esc(m.time || '')}</span>${m.took ? `<span>${m.took}s</span>` : ''}
+        <span class="msg-actions">${actions}</span></div>
+    </div>`;
+    $('messages').appendChild(row);
+    return row;
+  }
+
+  function scrollBottom() {
+    const chat = $('chat');
+    chat.scrollTop = chat.scrollHeight;
+  }
+
+  // -------------------------------------------------------------------------
+  // Streaming chat
+  // -------------------------------------------------------------------------
+  function stopStream() {
+    if (state.abort) state.abort.abort();
+    state.streaming = false;
+    state.abort = null;
+    $('sendBtn').textContent = '▲';
+    $('sendBtn').disabled = false;
+  }
+
+  async function send(textOverride) {
+    if (state.streaming) return;
+    let text = (textOverride ?? $('input').value).trim();
+    const files = state.pendingFiles.splice(0);
+    if (!text && !files.length) return;
+    $('input').value = '';
+    $('input').style.height = 'auto';
+    $('attachments').innerHTML = '';
+    $('slashMenu').classList.add('hidden');
+    $('welcome').classList.add('hidden');
+
+    if (files.length) {
+      const ctx = files.map((f) => `<details class="ctx-box"><summary>📎 ${esc(f.name)}</summary><pre>${esc(f.content)}</pre></details>`).join('\n');
+      text = (text ? text + '\n\n' : '') + ctx;
+    }
+    const userMsg = { role: 'user', content: text, time: nowTime() };
+    state.messages.push(userMsg);
+    renderMessage(userMsg);
+
+    if (!state.currentId) {
+      state.currentId = Math.random().toString(36).slice(2, 12);
+      $('chatTitle').textContent = text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 24) || '新对话';
+    }
+    const assistantMsg = { role: 'assistant', content: '', time: nowTime() };
+    state.messages.push(assistantMsg);
+    const row = renderMessage(assistantMsg);
+    const mdEl = row.querySelector('.md');
+    const metaEl = row.querySelector('.msg-meta');
+    mdEl.classList.add('typing');
+    scrollBottom();
+
+    state.streaming = true;
+    state.abort = new AbortController();
+    $('sendBtn').textContent = '■';
+    $('sendBtn').disabled = false;
+
+    const apiMessages = state.messages.slice(0, -1).map((m) => ({ role: m.role, content: m.content }));
+    const payload = {
+      messages: apiMessages,
+      model: state.settings.model,
+      backend: state.settings.backend,
+      local_url: state.settings.local_url,
+      api_base: state.settings.api_base,
+      api_key: state.settings.api_key,
+      settings: {
+        system_prompt: state.settings.system_prompt,
+        temperature: Number(state.settings.temperature),
+        max_tokens: Number(state.settings.max_tokens),
+        top_p: Number(state.settings.top_p),
+      },
+      stream: true,
+    };
+    const t0 = performance.now();
+    let lastRender = 0;
+    try {
+      const resp = await fetch('/api/chat', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload), signal: state.abort.signal,
+      });
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        throw new Error(err.error?.message || `HTTP ${resp.status}`);
+      }
+      const backend = resp.headers.get('X-Sojourner-Backend');
+      if (backend) $('backendLabel').textContent =
+        ({ demo: '演示模式', local: '本地模型', custom: '自定义 API' })[backend] || backend;
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split('\n');
+        buf = lines.pop() || '';
+        for (const line of lines) {
+          if (!line.startsWith('data:')) continue;
+          const data = line.slice(5).trim();
+          if (data === '[DONE]') continue;
+          let chunk;
+          try { chunk = JSON.parse(data); } catch { continue; }
+          if (chunk.error) throw new Error(chunk.error.message);
+          const delta = chunk.choices?.[0]?.delta || {};
+          if (delta.content) assistantMsg.content += delta.content;
+          if (delta.tool_calls) {
+            assistantMsg.tool_calls = [...(assistantMsg.tool_calls || []), ...delta.tool_calls];
+          }
+          const now = performance.now();
+          if (now - lastRender > 55) {
+            mdEl.innerHTML = renderMd(assistantMsg.content);
+            const bubble = row.querySelector('.bubble');
+            bubble.querySelector('.tool-box')?.remove();
+            if (assistantMsg.tool_calls) bubble.insertAdjacentHTML('beforeend', toolHtml(assistantMsg.tool_calls));
+            lastRender = now;
+            scrollBottom();
+          }
+        }
+      }
+      mdEl.innerHTML = renderMd(assistantMsg.content || '（空回复）');
+      mdEl.classList.remove('typing');
+      const calls = toolHtml(assistantMsg.tool_calls);
+      if (calls) row.querySelector('.bubble').insertAdjacentHTML('beforeend', calls);
+      const took = ((performance.now() - t0) / 1000).toFixed(1);
+      assistantMsg.took = took;
+      metaEl.insertAdjacentHTML('afterbegin', `<span>${took}s</span>`);
+    } catch (e) {
+      mdEl.classList.remove('typing');
+      if (e.name !== 'AbortError') {
+        assistantMsg.content = `⚠ 请求失败：${e.message}`;
+        mdEl.innerHTML = renderMd(assistantMsg.content);
+        toast(e.message, true);
+      }
+    } finally {
+      state.streaming = false;
+      state.abort = null;
+      $('sendBtn').textContent = '▲';
+      $('sendBtn').disabled = false;
+      scrollBottom();
+      await saveConversation();
+    }
+  }
+
+  function nowTime() {
+    const d = new Date();
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+
+  // -------------------------------------------------------------------------
+  // Drawers: settings / prompts / about
+  // -------------------------------------------------------------------------
+  function openDrawer(panel) {
+    $('drawer').classList.remove('hidden');
+    $('scrim').classList.remove('hidden');
+    const s = state.settings;
+    const body = $('drawerBody');
+    if (panel === 'settings') {
+      $('drawerTitle').textContent = '设置';
+      body.innerHTML = `
+        <div class="section-title">推理后端</div>
+        <div class="field"><label>模式</label>
+          <select id="setBackend">
+            <option value="auto">自动（本地优先，否则演示）</option>
+            <option value="local">本地 Sojourner 模型</option>
+            <option value="custom">自定义 OpenAI 兼容 API</option>
+            <option value="demo">演示模式（无需模型）</option>
+          </select>
+          <div class="hint">本机运行 <code>sojourner launch --port 8765</code> 即可零 token 无限使用。</div>
+        </div>
+        <div class="field"><label>模型名称</label><input id="setModel" value="${esc(s.model)}"></div>
+        <div class="field"><label>本地服务地址</label><input id="setLocal" value="${esc(s.local_url)}"></div>
+        <div class="field"><label>自定义 API 地址（含 /v1）</label><input id="setApiBase" placeholder="https://api.example.com/v1" value="${esc(s.api_base)}"></div>
+        <div class="field"><label>API Key（仅保存在本浏览器，不写入服务器）</label>
+          <input id="setApiKey" type="password" placeholder="sk-..." value="${esc(s.api_key)}"></div>
+        <div class="section-title">生成参数</div>
+        <div class="field"><label>系统提示词（留空则使用默认）</label><textarea id="setSystem">${esc(s.system_prompt)}</textarea></div>
+        <div class="field-row">
+          <div class="field"><label>Temperature</label><input id="setTemp" type="number" min="0" max="2" step="0.1" value="${s.temperature}"></div>
+          <div class="field"><label>Max tokens</label><input id="setMax" type="number" min="64" max="8192" step="64" value="${s.max_tokens}"></div>
+        </div>
+        <button class="btn primary" id="saveSettings">保存设置</button>
+        <div class="section-title">数据管理</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn" id="exportMdBtn">导出 Markdown</button>
+          <button class="btn" id="exportJsonBtn">导出 JSON</button>
+          <button class="btn" id="importJsonBtn">导入 JSON</button>
+          <input type="file" id="importFile" hidden accept=".json">
+        </div>`;
+      $('setBackend').value = s.backend;
+      $('saveSettings').onclick = () => {
+        Object.assign(state.settings, {
+          backend: $('setBackend').value, model: $('setModel').value.trim() || DEFAULTS.model,
+          local_url: $('setLocal').value.trim(), api_base: $('setApiBase').value.trim(),
+          api_key: $('setApiKey').value.trim(), system_prompt: $('setSystem').value,
+          temperature: Number($('setTemp').value), max_tokens: Number($('setMax').value),
+        });
+        saveSettings(); closeDrawer(); toast('设置已保存');
+      };
+      $('exportMdBtn').onclick = exportChat;
+      $('exportJsonBtn').onclick = () => {
+        if (!state.messages.length) { toast('当前对话为空'); return; }
+        download(`${currentTitle()}.json`, JSON.stringify({
+          id: state.currentId, title: currentTitle(), messages: state.messages,
+        }, null, 2), 'application/json');
+        toast('已导出 JSON');
+      };
+      $('importJsonBtn').onclick = () => $('importFile').click();
+      $('importFile').onchange = async (e) => {
+        try {
+          const obj = JSON.parse(await e.target.files[0].text());
+          const items = obj.conversations ? Object.values(obj.conversations) : [obj];
+          let n = 0;
+          for (const c of items) {
+            if (!Array.isArray(c.messages)) continue;
+            await api('/api/conversations', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ ...c, id: c.id || Math.random().toString(36).slice(2, 12) }) });
+            n++;
+          }
+          await refreshConvs(); toast(`已导入 ${n} 条对话`);
+        } catch (err) { toast('导入失败：' + err.message, true); }
+        e.target.value = '';
+      };
+    } else if (panel === 'prompts') {
+      $('drawerTitle').textContent = '提示词库';
+      body.innerHTML = '<p style="color:var(--muted);font-size:12px">点击填入输入框，也可在输入框直接输入 <code>/</code> 快速选择。</p>'
+        + (state.config?.prompts || []).map((p) => `
+          <div class="prompt-card"><div class="p-title">${esc(p.title)}</div>
+          <div class="p-text">${esc(p.prompt)}</div>
+          <button class="btn" data-template="${esc(p.prompt)}">填入输入框</button></div>`).join('');
+      body.querySelectorAll('[data-template]').forEach((b) => b.onclick = () => {
+        $('input').value = b.dataset.template;
+        $('input').focus(); closeDrawer();
+      });
+    } else {
+      $('drawerTitle').textContent = '关于 Sojourner AI';
+      body.innerHTML = `
+        <div class="about-hero"><img class="about-logo" src="/static/logo.svg" width="64" height="64" alt="Sojourner">
+          <h3>Sojourner AI</h3><p>sojournerai.com · 开源、本地优先</p></div>
+        <div class="section-title">能力</div>
+        <ul class="about-list">
+          <li>多会话管理、搜索、置顶、重命名与导入导出</li>
+          <li>Markdown 渲染、代码块一键复制、工具调用展示</li>
+          <li>SSE 流式输出、随时停止、重新生成</li>
+          <li>本地模型 / 自定义 OpenAI 兼容接口 / 演示模式</li>
+          <li>深度/浅色主题、快捷键、移动端适配</li>
+        </ul>
+        <div class="section-title">信息</div>
+        <div class="kv"><span>域名</span><span>sojournerai.com</span></div>
+        <div class="kv"><span>作者</span><span>Shaojun Gu</span></div>
+        <div class="kv"><span>许可证</span><span>MIT</span></div>
+        <div class="kv"><span>开源仓库</span><a href="https://github.com/SergeantKu/sojourner" target="_blank" rel="noopener">GitHub ↗</a></div>
+        <div class="section-title">隐私与成本</div>
+        <p style="font-size:12px;color:var(--muted)">会话数据保存在你访问的服务器或浏览器本地；选择「本地模型」时，推理完全在本机完成，不消耗任何 AI 平台 token，无限免费。自定义 API 的密钥仅保存在浏览器 localStorage，不会写入服务器数据库。</p>`;
+    }
+  }
+
+  function closeDrawer() {
+    $('drawer').classList.add('hidden');
+    $('scrim').classList.add('hidden');
+  }
+
+  // -------------------------------------------------------------------------
+  // Export / import / attachments / slash commands
+  // -------------------------------------------------------------------------
+  function download(name, content, type) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([content], { type }));
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  async function exportChat() {
+    if (!state.messages.length) { toast('当前对话为空'); return; }
+    const title = currentTitle();
+    const md = `# ${title}\n\n` + state.messages.map((m) =>
+      `## ${m.role === 'user' ? '用户' : 'Sojourner'}\n\n${m.content || ''}\n`).join('\n---\n\n');
+    download(`${title}.md`, md, 'text/markdown;charset=utf-8');
+    toast('已导出 Markdown');
+  }
+
+  function updateSlashMenu() {
+    const v = $('input').value;
+    const menu = $('slashMenu');
+    if (!v.startsWith('/')) { menu.classList.add('hidden'); return; }
+    const q = v.slice(1).toLowerCase();
+    const items = (state.config?.prompts || []).filter((p) => p.title.toLowerCase().includes(q) || p.id.includes(q));
+    if (state.slashIndex >= items.length) state.slashIndex = 0;
+    menu.innerHTML = items.map((p, i) => `
+      <div class="slash-item ${i === state.slashIndex ? 'sel' : ''}" data-idx="${i}">
+        <span class="ico">✦</span><div><div class="s-title">/${p.id} · ${esc(p.title)}</div>
+        <div class="s-desc">${esc(p.prompt.slice(0, 52))}</div></div></div>`).join('');
+    menu.classList.toggle('hidden', !items.length);
+    menu.querySelectorAll('.slash-item').forEach((el) => el.onclick = () => {
+      $('input').value = items[Number(el.dataset.idx)].prompt;
+      menu.classList.add('hidden'); $('input').focus();
+    });
+  }
+
+  async function handleFiles(files) {
+    for (const f of files) {
+      if (f.size > 200 * 1024) { toast(`文件过大：${f.name}`, true); continue; }
+      const text = await f.text();
+      state.pendingFiles.push({ name: f.name, content: text });
+    }
+    $('attachments').innerHTML = state.pendingFiles.map((f, i) =>
+      `<span class="attachment">📎 ${esc(f.name)} <button data-i="${i}" type="button">✕</button></span>`).join('');
+    $('attachments').querySelectorAll('button').forEach((b) => b.onclick = () => {
+      state.pendingFiles.splice(Number(b.dataset.i), 1);
+      $('attachments').innerHTML = state.pendingFiles.map((f, i) =>
+        `<span class="attachment">📎 ${esc(f.name)} <button data-i="${i}" type="button">✕</button></span>`).join('');
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Event wiring
+  // -------------------------------------------------------------------------
+  function wire() {
+    $('newChatBtn').onclick = newChat;
+    $('sendBtn').onclick = () => state.streaming ? stopStream() : send();
+    $('sidebarToggle').onclick = () => $('app').classList.toggle('sidebar-off');
+    $('sidebarClose').onclick = () => $('app').classList.add('sidebar-off');
+    $('exportBtn').onclick = exportChat;
+    $('settingsBtn').onclick = $('openSettings').onclick = () => openDrawer('settings');
+    $('drawerClose').onclick = $('scrim').onclick = closeDrawer;
+    $('themeBtn').onclick = () => {
+      state.theme = state.theme === 'dark' ? 'light' : 'dark';
+      document.documentElement.dataset.theme = state.theme;
+      localStorage.setItem('soj_theme', state.theme);
+      $('themeBtn').textContent = state.theme === 'dark' ? '☾' : '☀';
+    };
+    document.querySelectorAll('.nav-item').forEach((b) => b.onclick = () => openDrawer(b.dataset.panel));
+    $('searchInput').oninput = (e) => { state.search = e.target.value; renderConvList(); };
+    $('convList').onclick = async (e) => {
+      const item = e.target.closest('.conv-item');
+      if (!item) return;
+      const id = item.dataset.id;
+      const act = e.target.closest('[data-act]')?.dataset.act;
+      if (act === 'delete') {
+        if (!confirm('删除这条对话？')) return;
+        await api('/api/conversations/' + encodeURIComponent(id), { method: 'DELETE' });
+        if (state.currentId === id) await newChat();
+        await refreshConvs(); toast('已删除');
+      } else if (act === 'pin') {
+        const c = state.convs.find((x) => x.id === id);
+        await api('/api/conversations', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id, pinned: !c.pinned }) });
+        await refreshConvs();
+      } else if (act === 'rename') {
+        const c = state.convs.find((x) => x.id === id);
+        const title = prompt('重命名对话：', c.title);
+        if (title?.trim()) {
+          await api('/api/conversations', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id, title: title.trim(), pinned: c.pinned }) });
+          await refreshConvs();
+        }
+      } else await openConversation(id);
+    };
+    $('messages').onclick = async (e) => {
+      const copy = e.target.closest('.copy-code');
+      if (copy) {
+        const code = copy.closest('.bubble').querySelector('pre code')?.textContent || '';
+        await navigator.clipboard.writeText(code);
+        copy.textContent = '已复制'; setTimeout(() => copy.textContent = '复制', 1500); return;
+      }
+      const btn = e.target.closest('[data-act]');
+      if (!btn) return;
+      const row = btn.closest('.msg');
+      const idx = [...$('messages').children].indexOf(row);
+      const act = btn.dataset.act;
+      if (act === 'copy') {
+        await navigator.clipboard.writeText(state.messages[idx]?.content || ''); toast('已复制消息');
+      } else if (act === 'edit') {
+        const v = prompt('编辑消息：', state.messages[idx]?.content || '');
+        if (v !== null) { state.messages[idx].content = v; row.querySelector('.md').innerHTML = renderMd(v); await saveConversation(); }
+      } else if (act === 'regen') {
+        if (state.streaming) return;
+        const prior = state.messages.slice(0, idx);
+        const lastUser = [...prior].reverse().find((m) => m.role === 'user');
+        if (!lastUser) { toast('没有可重新生成的用户消息'); return; }
+        state.messages = prior;
+        $('messages').innerHTML = '';
+        for (const m of state.messages) renderMessage(m);
+        await send(lastUser.content);
+      }
+    };
+    $('input').addEventListener('input', () => {
+      const el = $('input');
+      el.style.height = 'auto';
+      el.style.height = Math.min(el.scrollHeight, 180) + 'px';
+      updateSlashMenu();
+    });
+    $('input').addEventListener('keydown', (e) => {
+      if (!$('slashMenu').classList.contains('hidden')) {
+        const items = $('slashMenu').querySelectorAll('.slash-item');
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          state.slashIndex = (state.slashIndex + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+          updateSlashMenu(); return;
+        }
+        if (e.key === 'Enter' && items.length) { e.preventDefault(); items[state.slashIndex]?.click(); return; }
+        if (e.key === 'Escape') { $('slashMenu').classList.add('hidden'); return; }
+      }
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+    });
+    $('attachBtn').onclick = () => $('fileInput').click();
+    $('fileInput').onchange = (e) => { handleFiles([...e.target.files]); e.target.value = ''; };
+    document.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault(); $('app').classList.remove('sidebar-off'); $('searchInput').focus();
+      } else if (e.altKey && e.key.toLowerCase() === 'n') {
+        e.preventDefault(); newChat();
+      } else if (e.key === 'Escape') {
+        if (!$('drawer').classList.contains('hidden')) closeDrawer();
+        else if (state.streaming) stopStream();
+      }
+    });
+  }
+
+  async function init() {
+    document.documentElement.dataset.theme = state.theme;
+    $('themeBtn').textContent = state.theme === 'dark' ? '☾' : '☀';
+    try {
+      state.settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('soj_settings') || '{}') };
+    } catch { /* ignore corrupt settings */ }
+    updateBackendBadge();
+    wire();
+    try {
+      state.config = await api('/api/config');
+      $('starterGrid').innerHTML = (state.config.starters || []).map((s) => `
+        <div class="starter" data-prompt="${esc(s.prompt)}">
+          <div class="st-title">${esc(s.title)}</div><div class="st-desc">${esc(s.prompt.slice(0, 56))}…</div>
+        </div>`).join('');
+      $('starterGrid').onclick = (e) => {
+        const s = e.target.closest('.starter'); if (s) send(s.dataset.prompt);
+      };
+      if (state.config.default_model && !localStorage.getItem('soj_settings')) {
+        state.settings.model = state.config.default_model;
+      }
+    } catch (e) { toast('加载配置失败：' + e.message, true); }
+    await refreshConvs();
+  }
+
+  init();
+})();
