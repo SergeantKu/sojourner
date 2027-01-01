@@ -129,6 +129,9 @@ class StoreTests(unittest.TestCase):
             server.validate_messages([{"role": "hacker", "content": "x"}])
         with self.assertRaises(ValueError):
             server.validate_messages("not a list")
+        # per-message length cap
+        with self.assertRaises(ValueError):
+            server.validate_messages([{"role": "user", "content": "x" * (server.MAX_MESSAGE_CHARS + 1)}])
         s = server.sanitize_settings({"temperature": "abc", "max_tokens": "999999", "top_p": float("nan")})
         self.assertEqual(s["temperature"], 0.7)
         self.assertEqual(s["max_tokens"], 8192)
@@ -139,6 +142,24 @@ class StoreTests(unittest.TestCase):
                 store.save({"id": "../evil", "messages": []})
             with self.assertRaises(ValueError):
                 store.save({"id": "ok", "messages": [{"role": "user", "content": 42}]})
+
+    def test_trim_history_keeps_newest_and_system(self):
+        msgs = [{"role": "system", "content": "sys"},
+                {"role": "user", "content": "old1" * 1000},
+                {"role": "user", "content": "old2" * 1000},
+                {"role": "user", "content": "newest"}]
+        trimmed = server.trim_history(msgs, budget=200)
+        self.assertEqual(trimmed[0]["role"], "system")
+        self.assertEqual(trimmed[-1]["content"], "newest")
+        # the huge old messages are dropped
+        self.assertNotIn("old1" * 1000, [m["content"] for m in trimmed])
+
+    def test_trim_history_noop_within_budget(self):
+        msgs = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]
+        self.assertEqual(server.trim_history(msgs, budget=1000), msgs)
+
+    def test_trim_history_empty(self):
+        self.assertEqual(server.trim_history([], budget=100), [])
 
     def test_resolve_backend(self):
         self.assertEqual(server.resolve_backend({"backend": "demo"})[0], "demo")
@@ -259,6 +280,18 @@ class HttpTests(unittest.TestCase):
             "settings": {"temperature": "oops", "max_tokens": 999999}, "stream": False})
         self.assertEqual(s, 200)
         self.assertIn("演示模式", json.loads(body)["choices"][0]["message"]["content"])
+
+    def test_oversized_message_is_400(self):
+        req = urllib.request.Request(
+            self.base + "/api/chat",
+            data=json.dumps({"messages": [{"role": "user",
+                                           "content": "x" * (server.MAX_MESSAGE_CHARS + 1)}],
+                             "backend": "demo", "stream": False}).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST")
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=15)
+        self.assertEqual(ctx.exception.code, 400)
+        self.assertIn("exceeds", ctx.exception.read().decode("utf-8", "replace"))
 
     def test_chat_json_and_sse(self):
         s, body, _ = self._post("/api/chat", {

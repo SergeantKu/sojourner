@@ -124,6 +124,12 @@ STARTERS = [
 
 VALID_ROLES = frozenset(("system", "user", "assistant", "tool"))
 MAX_MESSAGES = 2000
+# Per-message content ceiling: guards the tiny local model's context window and
+# keeps the JSON conversation store from ballooning on accidental huge pastes.
+MAX_MESSAGE_CHARS = 64 * 1024
+# Cap on total history we forward to a backend (safety margin under the 1.5B
+# context). Older messages are trimmed front-to-back, newest always kept.
+MAX_HISTORY_CHARS = 48 * 1024
 
 
 def validate_messages(messages) -> list[dict]:
@@ -137,8 +143,42 @@ def validate_messages(messages) -> list[dict]:
         content = m.get("content")
         if content is not None and not isinstance(content, str):
             raise ValueError("message content must be a string")
+        if isinstance(content, str) and len(content) > MAX_MESSAGE_CHARS:
+            raise ValueError(f"message content exceeds {MAX_MESSAGE_CHARS} characters")
         out.append({"role": m["role"], "content": content})
     return out
+
+
+def trim_history(messages: list[dict], budget: int = MAX_HISTORY_CHARS) -> list[dict]:
+    """Drop the oldest messages when the total content exceeds ``budget`` chars.
+
+    The newest messages (and a leading system prompt) are always kept, so the
+    model never loses the instruction or the most recent turn. Returns a new
+    list; the input is not mutated.
+    """
+    if not messages:
+        return []
+    total = sum(len(str(m.get("content") or "")) for m in messages)
+    if total <= budget:
+        return list(messages)
+
+    kept: list[dict] = []
+    tail_budget = budget // 4  # reserve room for the newest turn
+    # Always keep the first message if it is a system prompt.
+    head = messages[0] if messages and messages[0].get("role") == "system" else None
+    if head is not None:
+        kept.append(head)
+
+    remaining = budget - sum(len(str(m.get("content") or "")) for m in kept)
+    for m in reversed(messages[1:]):
+        cost = len(str(m.get("content") or ""))
+        if remaining - cost < tail_budget and kept and not (len(kept) == 1 and head is not None):
+            break
+        if remaining - cost < 0:
+            break
+        kept.insert(1 if head is not None else 0, m)
+        remaining -= cost
+    return kept
 
 
 class ConversationStore:
@@ -488,8 +528,10 @@ def iter_chat_chunks(payload: dict, resolved=None):
     try:
         messages = validate_messages(payload.get("messages") or [])
     except ValueError as exc:
-        yield {"error": {"message": str(exc)}}
+        yield {"error": {"message": str(exc), "code": 400}}
         return
+    # Keep the context within the local model's window; newest turns survive.
+    messages = trim_history(messages)
     settings = sanitize_settings(payload.get("settings") or {})
     stream = bool(payload.get("stream", True))
     deep_think = bool(payload.get("deep_think"))
@@ -1223,7 +1265,7 @@ class WebHandler(BaseHTTPRequestHandler):
             tool_calls = None
             for chunk in iter_chat_chunks(payload, resolved):
                 if chunk.get("error"):
-                    self._json(502, chunk["error"])
+                    self._json(int(chunk["error"].get("code", 502)), chunk["error"])
                     return
                 choices = chunk.get("choices") or []
                 if choices:
