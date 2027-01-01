@@ -34,9 +34,9 @@ CHAT_HTML = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sojourner AI · 本地</title>
 <style>
-  :root { color-scheme: light dark; --bg:#0f1115; --panel:#171a21; --line:#2a2f3a;
-          --fg:#e8ecf2; --muted:#8d96a6; --accent:#6ea8fe; --user:#1d2b45; --bot:#1b2029;
-          --danger:#ff8080; --ok:#67d391; }
+  :root { color-scheme: light; --bg:#ffffff; --panel:#f6f7fb; --line:#e2e6ee;
+          --fg:#1a2230; --muted:#5f6b7f; --accent:#3066ff; --user:#eaf1ff; --bot:#f6f8fc;
+          --danger:#d64545; --ok:#1d9e5f; }
   * { box-sizing:border-box; }
   body { margin:0; background:var(--bg); color:var(--fg);
          font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif; }
@@ -46,6 +46,10 @@ CHAT_HTML = r"""<!DOCTYPE html>
   .logo svg, .avatar svg { display:block; }
   h1 { font-size:16px; margin:0; font-weight:650; letter-spacing:.3px; }
   .sub { color:var(--muted); font-size:12px; }
+  .banner { background:#eef4ff; border:1px solid #cdddfc; color:#1a4bbd; font-size:12.5px;
+            padding:8px 14px; margin:10px auto 0; max-width:860px; border-radius:10px;
+            text-align:center; }
+  .banner a { color:#1a4bbd; font-weight:650; }
   .spacer { flex:1; }
   .badge { font-size:12px; color:var(--muted); border:1px solid var(--line);
            border-radius:999px; padding:3px 10px; white-space:nowrap; }
@@ -55,13 +59,13 @@ CHAT_HTML = r"""<!DOCTYPE html>
   button { font:inherit; cursor:pointer; border-radius:8px; border:1px solid var(--line);
            background:var(--panel); color:var(--fg); padding:7px 12px; }
   button:hover { border-color:var(--accent); }
-  button.primary { background:var(--accent); color:#0f1115; border-color:var(--accent); font-weight:600; }
+  button.primary { background:var(--accent); color:#ffffff; border-color:var(--accent); font-weight:600; }
   button:disabled { opacity:.5; cursor:not-allowed; }
   #chat { max-width:860px; margin:0 auto; padding:24px 20px 150px; }
   .msg { display:flex; gap:12px; margin-bottom:18px; }
   .avatar { flex:0 0 30px; height:30px; border-radius:8px; display:grid; place-items:center;
             font-size:12px; font-weight:700; background:var(--line); color:var(--fg); }
-  .msg.user .avatar { background:var(--accent); color:#0f1115; }
+  .msg.user .avatar { background:var(--accent); color:#ffffff; }
   .bubble { background:var(--bot); border:1px solid var(--line); border-radius:12px;
             padding:11px 14px; white-space:pre-wrap; word-break:break-word; flex:1; }
   .msg.user .bubble { background:var(--user); }
@@ -89,6 +93,7 @@ CHAT_HTML = r"""<!DOCTYPE html>
   <div class="badge"><span class="dot" id="dot"></span><span id="status">检查中…</span></div>
   <button onclick="clearChat()">清空</button>
 </header>
+<div class="banner">这是模型后端的轻量对话页（端口 8765，仅聊天）。完整平台 —— <a href="http://127.0.0.1:8766/">▦ 数据工作台 · 自进化 · 下载部署 · 设置</a> —— 请打开 127.0.0.1:8766</div>
 <div id="chat"><div class="empty" id="empty">
   本地模型已就绪，开始对话吧。<div class="chips">
   <button class="chip" onclick="ask(this)">写一个打印斐波那契数列的 Python 脚本</button>

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 import threading
 import unittest
@@ -26,9 +27,14 @@ class UITests(unittest.TestCase):
         self.assertIn("<!DOCTYPE html>", CHAT_HTML)
         self.assertIn("/v1/chat/completions", CHAT_HTML)
         self.assertIn("/health", CHAT_HTML)
-        self.assertNotIn("https://", CHAT_HTML)
-        self.assertNotIn("http://", CHAT_HTML)
+        # no external requests: any absolute URL must point at localhost
+        for url in re.findall(r"https?://[^\"'\s<>]+", CHAT_HTML):
+            host = re.sub(r"^https?://", "", url).split("/")[0].split(":")[0]
+            self.assertIn(host, ("127.0.0.1", "localhost"), f"external URL found: {url}")
         self.assertNotIn("<script src", CHAT_HTML)
+        # the mini page must signpost the full web platform
+        self.assertIn("127.0.0.1:8766", CHAT_HTML)
+        self.assertIn("banner", CHAT_HTML)
 
     def test_server_serves_ui_at_root(self):
         httpd = build_server(Stub(), model_name="sojourner-test", port=0)
