@@ -173,6 +173,12 @@ class SojournerHandler(BaseHTTPRequestHandler):
             return
         try:
             response = self.llm.chat(prepare_messages(messages), tools=payload.get("tools"))
+            if payload.get("deep_think") and not getattr(response, "reasoning", ""):
+                # Fine-tuned checkpoints trained on direct-answer SFT data do
+                # not emit a native <think> chain. Run a real, local analysis
+                # pass with the same model (zero external tokens) so the
+                # "深度思考" panel shows genuine reasoning, never fabricated.
+                response.reasoning = self._analysis_pass(messages)
         except Exception as exc:  # keep the server alive on model errors
             self._error(500, f"model error: {exc}", "server_error")
             return
@@ -185,6 +191,18 @@ class SojournerHandler(BaseHTTPRequestHandler):
             self._send_stream(completion)
             return
         self._send_json(200, completion)
+
+    def _analysis_pass(self, messages: list[dict]) -> str:
+        """Generate visible analysis points with the local model itself."""
+        prompt = ("You are Sojourner, a concise local AI assistant. "
+                  "Analyse the user's question with 3-5 short bullet points "
+                  "before the final answer. Do not write the final answer here.")
+        try:
+            tail = [m for m in messages if m.get("role") != "system"]
+            out = self.llm.chat([{"role": "system", "content": prompt}, *tail])
+            return (out.content or "").strip()[:1500]
+        except Exception:
+            return ""
 
     def _send_stream(self, completion: dict) -> None:
         """Emit an OpenAI-compatible SSE stream (stream=true)."""

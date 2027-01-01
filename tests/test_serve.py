@@ -60,6 +60,19 @@ class ServeTests(unittest.TestCase):
         self.assertEqual(body["data"][0]["id"], "sojourner-test")
         self.assertEqual(body["object"], "list")
 
+    def test_deep_think_runs_local_analysis_pass(self):
+        self.start(LLMResponse(content="ok"))
+        payload = {"messages": [{"role": "user", "content": "hi"}]}
+        status, body = self.request("POST", "/v1/chat/completions",
+                                    {**payload, "deep_think": True})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["choices"][0]["message"]["reasoning_content"], "ok")
+        self.assertEqual(len(self.llm.seen), 2)  # analysis pass + final answer
+        status, body = self.request("POST", "/v1/chat/completions", payload)
+        self.assertEqual(status, 200)
+        self.assertNotIn("reasoning_content", body["choices"][0]["message"])
+        self.assertEqual(len(self.llm.seen), 3)
+
     def test_plain_completion(self):
         self.start(LLMResponse(content="hello from Sojourner"))
         status, body = self.request("POST", "/v1/chat/completions", {
