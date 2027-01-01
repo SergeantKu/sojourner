@@ -90,6 +90,24 @@ class SojournerHandler(BaseHTTPRequestHandler):
     def _error(self, status: int, message: str, kind: str = "invalid_request_error") -> None:
         self._send_json(status, {"error": {"message": message, "type": kind}})
 
+    def _drain_body(self) -> None:
+        """Read the request body before erroring out.
+
+        Replying while the client is still sending its body makes the OS reset
+        the connection (Windows reports 10053) before the client can read the
+        error response; draining first keeps short-lived error replies reliable.
+        """
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        remaining = max(0, min(length, 16 << 20))
+        while remaining > 0:
+            chunk = self.rfile.read(min(remaining, 65536))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+
     def _authorized(self) -> bool:
         if not self.api_key:
             return True
@@ -132,9 +150,11 @@ class SojournerHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         if self._path() != "/v1/chat/completions":
+            self._drain_body()
             self._error(404, f"unknown path: {self.path}")
             return
         if not self._authorized():
+            self._drain_body()
             self._error(401, "invalid or missing API key", "authentication_error")
             return
         try:

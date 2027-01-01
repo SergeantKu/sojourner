@@ -23,6 +23,46 @@ from sojourner.web import server  # noqa: E402
 from sojourner.web.evolution_jobs import MODES, EvolutionManager  # noqa: E402
 
 
+class EvolutionImportTests(unittest.TestCase):
+    @staticmethod
+    def _record(content="done"):
+        return {"messages": [
+            {"role": "system", "content": "You are Sojourner."},
+            {"role": "user", "content": "make a file"},
+            {"role": "assistant", "content": content},
+        ]}
+
+    def test_import_dedups_and_reports_invalid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            evo = EvolutionManager(root=Path(tmp), enabled=True)
+            good = self._record()
+            result = evo.import_sft([good, {"messages": [{"role": "user", "content": "hi"}]},
+                                    "not-a-dict", {"messages": [{"role": "assistant"}]}])
+            self.assertEqual(result["received"], 4)
+            self.assertEqual(result["accepted"], 1)
+            self.assertEqual(result["imported"], 1)
+            self.assertEqual(result["invalid"], 3)
+            self.assertEqual(len(result["errors"]), 3)
+            pool = (Path(tmp) / "data" / "auto_sft.jsonl").read_text(encoding="utf-8")
+            self.assertEqual(len([l for l in pool.splitlines() if l.strip()]), 1)
+            # a re-import of the same transcript counts as duplicate, not a new line
+            again = evo.import_sft([self._record()])
+            self.assertEqual(again["imported"], 0)
+            self.assertEqual(again["duplicates"], 1)
+            self.assertEqual(again["invalid"], 0)
+
+    def test_import_rejects_bad_payload_and_disabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            evo = EvolutionManager(root=Path(tmp), enabled=True)
+            with self.assertRaises(ValueError):
+                evo.import_sft([])
+            with self.assertRaises(ValueError):
+                evo.import_sft([self._record()] * 501)
+            disabled = EvolutionManager(root=Path(tmp), enabled=False)
+            with self.assertRaises(PermissionError):
+                disabled.import_sft([self._record()])
+
+
 class PublicBindTests(unittest.TestCase):
     def test_loopback_and_lan_are_personal_but_wildcards_are_public(self):
         # loopback and hostname

@@ -943,6 +943,13 @@ class WebHandler(BaseHTTPRequestHandler):
                 self._err(403, str(exc))
             except RuntimeError as exc:
                 self._err(409, str(exc))
+        elif path == "/api/evolution/sft-import":
+            try:
+                self._json(200, self.evolution.import_sft(payload.get("records")))
+            except ValueError as exc:
+                self._err(400, str(exc))
+            except PermissionError as exc:
+                self._err(403, str(exc))
         elif re.fullmatch(r"/api/evolution/jobs/[A-Za-z0-9_-]+/cancel", path):
             jid = path.split("/")[4]
             try:

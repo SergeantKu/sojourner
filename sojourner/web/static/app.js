@@ -555,6 +555,7 @@
         <button class="btn" id="evoBaseBtn" ${dis}>◎ 测量基线</button>
         <button class="btn primary" id="evoFullBtn" ${dis}>✦ 运行一轮</button>
         <button class="btn primary" id="evoEndlessBtn" ${dis}>∞ 无限进化</button>
+        <label class="btn" id="evoImportBtn" ${e.enabled ? '' : 'disabled'}>⬆ 导入 SFT<input type="file" id="evoImportFile" accept=".jsonl,.json" class="hidden"></label>
         <button class="btn danger ${running ? '' : 'hidden'}" id="evoStopBtn">■ 停止</button>
       </div>
       <div class="section-title">运行参数</div>
@@ -583,6 +584,7 @@
     $('evoBaseBtn').onclick = () => startEvolution('baseline');
     $('evoFullBtn').onclick = () => startEvolution('full');
     $('evoEndlessBtn').onclick = () => startEvolution('endless');
+    $('evoImportFile').onchange = (ev) => importEvolutionSft(ev.target.files[0]);
     $('evoStopBtn').onclick = cancelEvolution;
     if (running) streamEvolutionJob(e.running);
   }
@@ -687,6 +689,28 @@
       toast('已请求停止');
       await refreshEvolution();
     } catch (err) { toast('停止失败：' + err.message, true); }
+  }
+
+  async function importEvolutionSft(file) {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      let records;
+      try {
+        const parsed = JSON.parse(text);
+        records = Array.isArray(parsed) ? parsed : [parsed];
+      } catch {
+        // JSONL: one transcript object per line
+        records = text.split(/\r?\n/).filter((l) => l.trim()).map((l) => JSON.parse(l));
+      }
+      const result = await api('/api/evolution/sft-import', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ records }),
+      });
+      toast(`导入完成：接受 ${result.accepted} 条，新增 ${result.imported} 条，`
+        + `重复 ${result.duplicates} 条，无效 ${result.invalid} 条`);
+      await refreshEvolution();
+    } catch (err) { toast('导入失败：' + err.message, true); }
   }
 
   // -------------------------------------------------------------------------

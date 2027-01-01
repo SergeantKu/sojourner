@@ -16,10 +16,37 @@ import time
 import uuid
 from pathlib import Path
 
+from ..evolution import append_verified
+
 ROOT = Path(__file__).resolve().parents[2]
 MAX_LOG_LINES = 200
 MODES = frozenset(("dry-run", "baseline", "full", "endless"))
 STOP_FILE = "STOP"
+MAX_IMPORT_RECORDS = 500
+_ROLES = frozenset(("system", "user", "assistant", "tool"))
+
+
+def _validate_transcript(record: object) -> str | None:
+    """Return an error message for an invalid SFT transcript, or None if valid."""
+    if not isinstance(record, dict):
+        return "记录必须是 JSON 对象"
+    messages = record.get("messages")
+    if not isinstance(messages, list) or not messages:
+        return "缺少非空 messages 数组"
+    has_assistant = False
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") not in _ROLES:
+            return "每条消息必须是含合法 role（system/user/assistant/tool）的对象"
+        if message.get("role") == "assistant":
+            has_assistant = True
+            calls = message.get("tool_calls")
+            if calls is not None and not isinstance(calls, list):
+                return "assistant.tool_calls 必须是数组"
+            if not message.get("content") and not calls:
+                return "assistant 消息不能为空（内容或 tool_calls 至少一项）"
+    if not has_assistant:
+        return "至少需要一条 assistant 消息"
+    return None
 
 
 def _jsonl(path: Path) -> list[dict]:
@@ -110,6 +137,34 @@ class EvolutionManager:
         return {"cycles": int(state.get("cycles") or 0), "promotions": promotions,
                 "full_cycles": full_cycles, "per_builder": builders,
                 "curriculum_weights": weights or None}
+
+    def import_sft(self, records: object) -> dict:
+        """Human-in-the-loop bridge: append externally verified transcripts to the pool.
+
+        Every record is shape-checked and deduplicated with the same ``record_key``
+        hashing used by the synthesis engine, so imported data can never corrupt
+        the auto SFT pool and replays of the same transcript count as duplicates.
+        """
+        if not self.enabled:
+            raise PermissionError("自进化执行未启用：在公开部署时请设置 SOJOURNER_EVOLUTION=1，或在本地回环地址运行")
+        if not isinstance(records, list) or not records:
+            raise ValueError("records 必须是非空数组")
+        if len(records) > MAX_IMPORT_RECORDS:
+            raise ValueError(f"单次最多导入 {MAX_IMPORT_RECORDS} 条记录")
+        valid: list[dict] = []
+        errors: list[dict] = []
+        for index, record in enumerate(records):
+            message = _validate_transcript(record)
+            if message:
+                errors.append({"index": index, "error": message})
+            else:
+                valid.append(record)
+        imported = 0
+        if valid:
+            imported = append_verified(self.root / "data" / "auto_sft.jsonl", valid)
+        return {"received": len(records), "accepted": len(valid), "imported": imported,
+                "duplicates": len(valid) - imported, "invalid": len(errors),
+                "errors": errors[:20]}
 
     def capabilities(self) -> dict:
         return {

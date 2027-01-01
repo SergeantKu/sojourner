@@ -159,7 +159,7 @@ sojourner web --port 8766            # 或 python -m sojourner.web.server
 
 **隐私与安全**：前端零外部请求（无 CDN、无统计脚本），HTTP 响应带 CSP / `nosniff` / `no-referrer` / `X-Frame-Options`；同源策略拒绝跨源读取或篡改本地会话与自进化任务（不发送 CORS 通配符，校验 `Origin` / `Sec-Fetch-Site`），兼容 curl 等非浏览器客户端；后端校验 Content-Length、拒绝非标准 JSON 常量、校验会话 ID、消息结构与生成参数，静态资源使用 `is_relative_to` 防止路径穿越；`/api/health` 实时报告本地模型在线状态，状态灯只反映实际生效后端。
 
-**自进化面板**（侧栏「⟳ 自进化」）：把 `sojourner evolve` 引擎直接接入网页——查看轮次/通过率/已验证轨迹/晋升决策与历史，执行「干跑校验」「测量基线」「运行一轮」与「∞ 无限进化」（连续循环、按历史通过率定向生成、停滞自动停止、优雅 STOP），并通过 SSE 实时查看日志、随时停止；可配置每轮合成数、评测样本数、评测/训练步数上限、停滞轮数与训练设备，参数保存在浏览器并受服务端边界钳制。任务复用同一 CLI 与晋升门，全程本地、不调用外部模型或平台 token。端点：`GET /api/evolution`、`POST /api/evolution`、`GET /api/evolution/jobs/<id>`、`POST /api/evolution/jobs/<id>/cancel`、`GET /api/evolution/stream?job=<id>`。
+**自进化面板**（侧栏「⟳ 自进化」）：把 `sojourner evolve` 引擎直接接入网页——查看轮次/通过率/已验证轨迹/晋升决策与历史，执行「干跑校验」「测量基线」「运行一轮」与「∞ 无限进化」（连续循环、按历史通过率定向生成、停滞自动停止、优雅 STOP），并通过 SSE 实时查看日志、随时停止；可配置每轮合成数、评测样本数、评测/训练步数上限、停滞轮数与训练设备，参数保存在浏览器并受服务端边界钳制。任务复用同一 CLI 与晋升门，全程本地、不调用外部模型或平台 token。此外面板支持「⬆ 导入 SFT」：上传 `.jsonl`/`.json` 对话轨迹文件（≤500 条/次），服务端逐条校验结构（合法 role、至少一条 assistant 消息）、用与合成引擎相同的哈希去重后并入 `data/auto_sft.jsonl`——人工验证的数据与合成数据走同一条训练闭环。端点：`GET /api/evolution`、`POST /api/evolution`、`POST /api/evolution/sft-import`、`GET /api/evolution/jobs/<id>`、`POST /api/evolution/jobs/<id>/cancel`、`GET /api/evolution/stream?job=<id>`。
 
 安全默认：回环地址（`127.0.0.1`）与私网地址（绑定局域网 IP 供手机/平板访问）默认允许执行；面向任意网络的绑定（`0.0.0.0`/`::` 或不可解析主机名）默认禁用训练执行，需显式设置 `SOJOURNER_EVOLUTION=1` 才开启——**平台启动脚本（Windows/macOS/Linux/Termux/iOS）已内置 `SOJOURNER_EVOLUTION=1` 与 `SOJOURNER_DATA_CODE=1`，用脚本部署即默认开启自进化与数据工作台**。完整轮次需要本机 GPU 与 3.4GB 合并权重（GTX 1060 实测约 8 分钟），无 GPU 环境建议使用干跑校验。
 
