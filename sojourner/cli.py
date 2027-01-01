@@ -65,6 +65,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 0 if result.success else 1
 
 
+def start_companion_web(port: int):
+    """Start the full web platform (data lab, evolution, downloads) in-process."""
+    from .web.server import build_server
+    return build_server(port=port)
+
+
 def _cmd_serve(args: argparse.Namespace) -> int:
     from .local_hf import LocalHFLLM
     from .serve import build_server
@@ -83,11 +89,29 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     url = f"http://127.0.0.1:{args.port}/"
     print(f"Sojourner local server: {url}  (model={args.model_name}, device={args.device})")
     print("OpenAI-compatible endpoints: GET /v1/models, POST /v1/chat/completions (stream=false). Ctrl+C to stop.")
+
+    import threading
+    import webbrowser
+
+    # Companion full web platform: the mini chat page only offers chatting,
+    # while data lab / evolution / downloads live on the platform server.
+    web_port = getattr(args, "web_port", None)
+    web_port = args.port + 1 if web_port is None else int(web_port)
+    web_url = None
+    if web_port > 0:
+        try:
+            webd = start_companion_web(web_port)
+            web_port = webd.server_address[1]
+            web_url = f"http://127.0.0.1:{web_port}/"
+            threading.Thread(target=webd.serve_forever, daemon=True, name="web-platform").start()
+            print(f"Sojourner AI web platform: {web_url}  (▦ 数据 · ⟳ 自进化 · ⬇ 下载部署 · ⚙ 设置)")
+        except OSError as exc:
+            print(f"web platform not started on port {web_port}: {exc}")
+
     if getattr(args, "open", False):
-        import threading
-        import webbrowser
-        threading.Timer(1.2, lambda: webbrowser.open(url)).start()
-        print(f"opening {url} in your browser…")
+        open_url = web_url or url
+        threading.Timer(1.2, lambda: webbrowser.open(open_url)).start()
+        print(f"opening {open_url} in your browser…")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
@@ -191,6 +215,8 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--temperature", type=float, default=0.7)
         p.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
         p.add_argument("--api-key", default=None, help="optional Bearer token clients must send")
+        p.add_argument("--web-port", type=int, default=None,
+                       help="also serve the full web platform on this port (default: --port + 1; 0 disables)")
         p.add_argument("--open", action="store_true", help="open the local chat UI in a browser")
 
     serve = sub.add_parser("serve", help="serve a merged Sojourner model on a local OpenAI-compatible endpoint")

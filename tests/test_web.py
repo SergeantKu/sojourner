@@ -649,5 +649,26 @@ class EvolutionWebTests(unittest.TestCase):
             self.assertFalse(evo.enabled)
 
 
+class CompanionWebTests(unittest.TestCase):
+    """`sojourner launch` also serves the full platform next to the model API."""
+
+    def test_start_companion_web_serves_full_platform(self):
+        from sojourner.cli import start_companion_web
+        httpd = start_companion_web(0)
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as r:
+                body = r.read().decode("utf-8")
+            self.assertIn('id="sidebar"', body)
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/evolution", timeout=5) as r:
+                data = json.load(r)
+            self.assertIn("endless", data["modes"])
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()

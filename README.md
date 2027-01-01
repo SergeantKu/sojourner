@@ -30,7 +30,7 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 
 - **纯标准库 Agent 核心**：工具注册表、分层权限门、步数预算、上下文压缩、JSONL 轨迹记录、实时步骤输出。
 - **多种后端**：任意 OpenAI 兼容端点（DeepSeek API、vLLM、Ollama……）或本地 fp16 Hugging Face 模型（默认贪心，可选 best-of-N 采样挑选有效工具调用）。
-- **本地 OpenAI 兼容服务 + 聊天界面**：`sojourner serve` 在本机起 `/v1/chat/completions`，`sojourner launch` 再自动打开自包含的本地聊天页；不联网、零平台 token、无限次调用。
+- **本地 OpenAI 兼容服务 + 完整平台一键启动**：`sojourner serve` 在本机起 `/v1/chat/completions`；`sojourner launch` 同时启动模型后端（8765）**和完整网页平台（8766：数据工作台/自进化/下载部署/设置）**，浏览器直接打开完整平台。不联网、零平台 token、无限次调用。
 - **环境验证式自进化**：`sojourner evolve` 自动「合成任务 → 回放验证 → 累积 SFT → 训练 → 评测 → 达标才晋升」，全程只用本机，失败自动回滚；`--endless` 无限模式带课程定向、停滞保护与优雅停止。
 - **真实的 SFT 流水线**：运行轨迹 → `{"messages": [...]}` 数据集 → LoRA/QLoRA 训练 → 合并权重。
 - **DeepSeek 原生工具协议**：`native_format.py` 统一训练渲染与本地推理解析，绕开原版聊天模板的缺陷。
