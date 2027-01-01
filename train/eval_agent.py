@@ -67,6 +67,8 @@ def main() -> int:
                         help="best-of-N sampled candidates per step for --local-model (1 = greedy)")
     parser.add_argument("--temperature", type=float, default=0.7,
                         help="sampling temperature used when --samples > 1")
+    parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda",
+                        help="device for --local-model")
     parser.add_argument("--workdir", default=str(ROOT / "eval_runs"))
     parser.add_argument("--limit", type=int, default=0, help="0 = all tasks")
     parser.add_argument("--max-steps", type=int, default=12)
@@ -81,7 +83,7 @@ def main() -> int:
     if args.local_model:
         from sojourner.local_hf import LocalHFLLM
         llm = LocalHFLLM(args.local_model, max_new_tokens=args.max_new_tokens,
-                         samples=args.samples, temperature=args.temperature)
+                         samples=args.samples, temperature=args.temperature, device=args.device)
         model_name = args.local_model
     else:
         llm = OpenAICompatLLM(base_url=args.base_url, api_key=args.api_key, model=args.model)

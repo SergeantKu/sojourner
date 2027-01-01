@@ -11,3 +11,4 @@ demo_run*/
 eval_runs*/
 *.log
 *_log.txt
+selfplay_runs/

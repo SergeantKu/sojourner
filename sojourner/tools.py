@@ -7,6 +7,8 @@ from the model's tool call, and returns a :class:`ToolResult`.
 from __future__ import annotations
 
 import json
+import os
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -95,8 +97,16 @@ def _list_dir(ctx: ToolContext, path: str = ".") -> ToolResult:
     return ToolResult(True, ("\n".join(shown) or "(empty directory)") + suffix)
 
 
+def _normalize_command(command: str) -> str:
+    """On Windows 'python3' is usually not on PATH; rewrite it to 'python'."""
+    if os.name == "nt":
+        return re.sub(r"(^|[;&|]\s*)python3(?:\.exe)?\b", r"\1python", command)
+    return command
+
+
 def _run_shell(ctx: ToolContext, command: str, timeout: int = 30) -> ToolResult:
     cwd = ctx.policy.resolve(".")
+    command = _normalize_command(command)
     try:
         proc = subprocess.run(
             command, shell=True, cwd=str(cwd),

@@ -347,9 +347,11 @@ def main() -> int:
         gc.collect()
         if use_cuda:
             torch.cuda.empty_cache()
-        merge_kwargs: dict = {"trust_remote_code": True, "torch_dtype": dtype}
+        merge_kwargs: dict = {"trust_remote_code": True, "torch_dtype": dtype,
+                              "low_cpu_mem_usage": True}
         if use_cuda:
-            merge_kwargs["device_map"] = "auto"
+            # Explicit single-GPU map: "auto" offloaded layers to CPU while the trainer was still cached.
+            merge_kwargs["device_map"] = {"": 0}
         base = AutoModelForCausalLM.from_pretrained(args.base, **merge_kwargs)
         from peft import PeftModel
         merged = PeftModel.from_pretrained(base, str(source)).merge_and_unload()

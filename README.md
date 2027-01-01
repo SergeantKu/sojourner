@@ -9,7 +9,7 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 
 | 项目状态 | |
 | --- | --- |
-| 离线单测 | 38 项，全部通过（无需 API / GPU） |
+| 离线单测 | 39 项，全部通过（无需 API / GPU） |
 | 许可证 | MIT（代码、SFT 数据、适配器权重） |
 | 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，84 步 / 16.8 分钟 |
 | 模型卡 | [MODEL_CARD.md](MODEL_CARD.md) |
@@ -87,10 +87,12 @@ sojourner/
 │   ├── seed_tasks.jsonl  #   8 个自拟沙箱任务，用于采集轨迹和评测
 │   ├── make_seed_sft.py  #   生成手写 SFT 数据（自产，无外部语料）
 │   └── sft.jsonl         #   48 条 Sojourner 工具调用对话
+│   └── selfplay_tasks.jsonl  # 6 个带自动校验的小题，用于自博弈数据采集
 ├── train/
 │   ├── train_lora.py     # LoRA / QLoRA SFT 训练脚本（支持 --merge / --val-ratio / --assistant-only / 早停）
 │   └── eval_agent.py     # 种子任务端到端评测（产物/命令检查，支持 --local-model）
-├── tests/                # 38 项离线单测（脚本化假模型，无需 API / GPU）
+│   └── self_play.py      # 本地模型做题 + 自动校验筛选（只保留通过轨迹的自博弈数据管线）
+├── tests/                # 39 项离线单测（脚本化假模型，无需 API / GPU）
 ├── MODEL_CARD.md         # Sojourner-1.5B 模型卡
 ├── CONTRIBUTING.md       # 贡献指南
 ├── pyproject.toml        # 可安装包定义（core 零依赖，train 为可选依赖组）
@@ -162,6 +164,18 @@ sojourner export traces -o data/sft.jsonl
 ```
 
 想提高数据质量，建议人工或规则过滤掉失败、绕路、靠运气通过的轨迹，并保留更多样化的任务。
+
+## 自博弈验证数据（自动判分筛选）
+
+```bash
+python train/self_play.py --local-model checkpoints/sojourner-lora-merged \
+    --attempts 2 --samples 2 --out data/auto_sft.jsonl
+```
+
+- `data/selfplay_tasks.jsonl` 里有 6 个带自动校验的小题（文件存在 + 命令退出码/关键字），每个任务做 2 次 rollout（best-of-2 采样）。
+- 只有「循环以 finish 结束」且全部 checks 通过的轨迹才会写入 `data/auto_sft.jsonl`，建议人工复核后再并入 SFT 数据集。
+- 本机 v5 实测：**0/12 通过**（模型出现 `python3` 不写文件就运行、`write_file` 参数 JSON 损坏、失败后仍 `finish` 谎报成功等），因此未生成自动数据、也未用未验证数据重训。
+- Windows 下 `run_shell` 会把 `python3` 规范为 `python`（`sojourner/tools.py::_normalize_command`），避免命令因别名不存在而失败。
 
 ## 训练 Sojourner（LoRA / QLoRA）
 
@@ -241,7 +255,8 @@ PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:64 python -u train/train_lora.py \
   要得到真正可用的 Sojourner，需要按上文采集几百条真实轨迹、扩大 held-out 验证集并配合 `--assistant-only` 训练。
 - 验证集只有 7 条，eval_loss 在第 2 轮后回升；已按 `eval_loss` 自动保留并合并最优适配器并用早停，但验证集小、最优轮次选择不稳定。
 - 模型在较长任务上仍会生成重复退化内容、空回复或代码语法错误（少括号、测试类未继承 `TestCase` 等），导致评测失败；
-  评测 0/4 说明 1.5B 底座 + 48 条 SFT 数据还不足以支撑独立开发任务。
+  评测 0/4、自博弈 0/12 说明 1.5B 底座 + 48 条 SFT 数据还不足以支撑独立开发任务。
+- 与云端大模型相比，本项目定位是「本地、零 token、开源可复现的样板与数据/训练/服务全链路」，不承诺在通用能力上超越商业大模型。
 - `--assistant-only` 仅支持 DeepSeek 原生格式的 tokenizer；训练脚本要求在 transformers < 5 上运行。
 - 本地推理为 fp16、单卡加载，6GB 显存下 `1.5B` 可用；默认贪心解码，`--samples N --temperature T` 可做 best-of-N 采样选择（首个可解析出工具调用的候选胜出）。
   更大的底座请用 `--qlora` 并准备更大显存。

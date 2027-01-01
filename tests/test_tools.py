@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 import unittest
@@ -85,6 +86,16 @@ class ToolTests(unittest.TestCase):
         result = execute("run_shell", {"command": 'python -c "import time; time.sleep(5)"', "timeout": 1}, self.ctx)
         self.assertFalse(result.ok)
         self.assertIn("timed out", result.output)
+
+    @unittest.skipUnless(os.name == "nt", "python3 alias shim only applies on Windows")
+    def test_python3_command_is_rewritten_on_windows(self):
+        from sojourner.tools import _normalize_command
+
+        self.assertEqual(_normalize_command("python3 double.py 21"), "python double.py 21")
+        self.assertEqual(_normalize_command("cd . && python3 -m unittest"), "cd . && python -m unittest")
+        result = execute("run_shell", {"command": 'python3 -c "print(40 + 2)"'}, self.ctx)
+        self.assertTrue(result.ok)
+        self.assertIn("42", result.output)
 
     def test_sandbox_blocks_paths_outside_workspace(self):
         outside = str(Path(self._tmp.name) / "outside.txt")
