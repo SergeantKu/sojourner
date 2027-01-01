@@ -32,6 +32,8 @@
     slashIndex: 0,
     observedBackend: null,
     localAvailable: false,
+    evo: null,
+    evoStream: null,
   };
 
   // -------------------------------------------------------------------------
@@ -466,7 +468,148 @@
   }
 
   // -------------------------------------------------------------------------
-  // Drawers: settings / prompts / about
+  // Self-evolution panel
+  // -------------------------------------------------------------------------
+  function evoJobLine(job) {
+    if (!job) return '尚未运行自进化任务。';
+    return (job.lines || []).slice(-60).join('\n');
+  }
+
+  function evoHistoryHtml(history) {
+    if (!history?.length) return '<div class="evo-note">暂无历史记录。</div>';
+    return history.slice(0, 12).map((h) => {
+      const kind = h.type === 'baseline' ? '基线'
+        : h.type === 'correction' ? '更正'
+        : (h.mode === 'verify-only' ? '干跑' : '完整轮次');
+      const promoted = h.decision?.promoted;
+      const tag = promoted === true ? '<span class="evo-tag ok">已晋升</span>'
+        : promoted === false ? '<span class="evo-tag no">未晋升</span>' : '';
+      const evalPart = h.evaluation
+        ? `评测 ${h.evaluation.passed}/${h.evaluation.total} 通过，完成 ${h.evaluation.completed}/${h.evaluation.total}`
+        : (h.metrics ? `基线 ${h.metrics.passed}/${h.metrics.total} 通过` : '');
+      const syn = h.synthesis ? `合成 ${h.synthesis.verified}/${h.synthesis.generated} 通过，新增 ${h.synthesis.new_examples} 条 SFT` : '';
+      const detail = [syn, evalPart, h.decision?.reason || h.reason || ''].filter(Boolean).join(' · ');
+      return `<div class="evo-entry"><div class="row"><strong>${esc(h.cycle ? `第 ${h.cycle} 轮` : kind)}</strong>
+        <span class="evo-tag">${esc(kind)}</span>${tag}
+        <span class="spacer"></span><span class="evo-note">${esc((h.finished || '').slice(5, 16))}</span></div>
+        <div class="detail">${esc(detail)}</div></div>`;
+    }).join('');
+  }
+
+  function renderEvolutionBody() {
+    const e = state.evo;
+    if (!e) return '<div class="evo-note">正在加载自进化状态…</div>';
+    const s = e.state || {};
+    const best = s.best || {};
+    const running = !!e.running;
+    const activeJob = (e.jobs || []).find((j) => j.id === e.running);
+    const cap = e.capabilities || {};
+    const ready = cap.merged_model && cap.trainer;
+    return `
+      <div class="evo-note">${esc(e.note || '')}</div>
+      <div class="section-title">当前状态</div>
+      <div class="evo-grid">
+        <div class="evo-card"><div class="k">已完成轮次</div><div class="v">${esc(s.cycles ?? 0)}</div></div>
+        <div class="evo-card"><div class="k">最佳通过率</div><div class="v">${best.passed ?? 0}/${best.total ?? 0}</div></div>
+        <div class="evo-card"><div class="k">已验证轨迹</div><div class="v">${esc(e.counts?.auto_sft ?? 0)}</div></div>
+        <div class="evo-card"><div class="k">SFT 总量</div><div class="v">${esc(e.counts?.total_sft ?? 0)}</div></div>
+      </div>
+      <div class="section-title">执行控制</div>
+      <div class="evo-note">${e.enabled
+        ? (ready ? '● 本地模型与训练器就绪，可运行完整闭环。' : '○ 未检测到本地合并权重，仅建议运行「干跑校验」。')
+        : '⚠ 公开部署默认禁用训练执行；如需开启请设置 SOJOURNER_EVOLUTION=1。'}</div>
+      <div class="evo-actions">
+        <button class="btn" id="evoDryBtn" ${running || !e.enabled ? 'disabled' : ''}>⟳ 干跑校验</button>
+        <button class="btn" id="evoBaseBtn" ${running || !e.enabled ? 'disabled' : ''}>◎ 测量基线</button>
+        <button class="btn primary" id="evoFullBtn" ${running || !e.enabled ? 'disabled' : ''}>✦ 运行一轮</button>
+        <button class="btn danger ${running ? '' : 'hidden'}" id="evoStopBtn">■ 停止</button>
+      </div>
+      <div class="field"><div class="hint">完整轮次会在本机执行 LoRA 训练与评测（6GB 显卡约 8 分钟），只有严格改善才晋升；全程不消耗外部平台 token。</div></div>
+      <div class="section-title">实时日志</div>
+      <pre class="evo-log" id="evoLog">${esc(evoJobLine(activeJob))}</pre>
+      <div class="section-title">历史与晋升决策</div>
+      ${evoHistoryHtml(e.history || [])}
+    `;
+    if (running) { streamEvolutionJob(e.running); return; }
+    $('evoDryBtn').onclick = () => startEvolution('dry-run');
+    $('evoBaseBtn').onclick = () => startEvolution('baseline');
+    $('evoFullBtn').onclick = () => startEvolution('full');
+    $('evoStopBtn').onclick = cancelEvolution;
+  }
+
+  async function refreshEvolution() {
+    try {
+      state.evo = await api('/api/evolution');
+      if (!$('drawer').classList.contains('hidden') && $('drawerTitle').textContent === '自进化') {
+        $('drawerBody').innerHTML = renderEvolutionBody();
+      }
+    } catch (err) { toast('读取自进化状态失败：' + err.message, true); }
+  }
+
+  function streamEvolutionJob(jid) {
+    if (state.evoStream) state.evoStream.abort();
+    const ctrl = new AbortController();
+    state.evoStream = ctrl;
+    (async () => {
+      try {
+        const resp = await fetch('/api/evolution/stream?job=' + encodeURIComponent(jid),
+          { signal: ctrl.signal });
+        if (!resp.ok || !resp.body) return;
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = '';
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const lines = buf.split('\n');
+          buf = lines.pop() || '';
+          for (const line of lines) {
+            if (!line.startsWith('data:')) continue;
+            const data = line.slice(5).trim();
+            if (data === '[DONE]') continue;
+            let chunk;
+            try { chunk = JSON.parse(data); } catch { continue; }
+            const log = $('evoLog');
+            if (chunk.line && log) {
+              log.textContent = (log.textContent + '\n' + chunk.line).split('\n').slice(-120).join('\n');
+              log.scrollTop = log.scrollHeight;
+            }
+            if (chunk.job && chunk.job.status !== 'running' && chunk.job.status !== 'queued') {
+              toast('自进化任务' + (chunk.job.status === 'done' ? '完成' : '结束') +
+                (chunk.job.result?.decision?.promoted ? ' · 模型已晋升' : ' · 模型未晋升'));
+              await refreshEvolution();
+            }
+          }
+        }
+      } catch { /* stream closed or drawer changed */ }
+    })();
+  }
+
+  async function startEvolution(mode) {
+    try {
+      const data = await api('/api/evolution', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode }),
+      });
+      toast('已启动自进化任务：' + mode);
+      await refreshEvolution();
+      streamEvolutionJob(data.job.id);
+    } catch (err) { toast('启动失败：' + err.message, true); }
+  }
+
+  async function cancelEvolution() {
+    const id = state.evo?.running;
+    if (!id) return;
+    try {
+      await api('/api/evolution/jobs/' + encodeURIComponent(id) + '/cancel', { method: 'POST' });
+      toast('已请求停止');
+      await refreshEvolution();
+    } catch (err) { toast('停止失败：' + err.message, true); }
+  }
+
+  // -------------------------------------------------------------------------
+  // Drawers: settings / prompts / evolution / about
   // -------------------------------------------------------------------------
   function openDrawer(panel) {
     $('drawer').classList.remove('hidden');
@@ -573,6 +716,10 @@
         $('input').value = b.dataset.template;
         $('input').focus(); closeDrawer();
       });
+    } else if (panel === 'evolution') {
+      $('drawerTitle').textContent = '自进化';
+      body.innerHTML = '<div class="evo-note">正在加载自进化状态…</div>';
+      refreshEvolution();
     } else {
       $('drawerTitle').textContent = '关于 Sojourner AI';
       body.innerHTML = `
@@ -584,6 +731,7 @@
           <li>Markdown 渲染、代码块一键复制、工具调用展示</li>
           <li>SSE 流式输出、随时停止、重新生成</li>
           <li>本地模型 / 自定义 OpenAI 兼容接口 / 演示模式</li>
+          <li>环境验证式自进化面板：干跑校验、基线测量、完整轮次与实时日志</li>
           <li>深度/浅色主题、快捷键、移动端适配</li>
         </ul>
         <div class="section-title">信息</div>
@@ -599,6 +747,7 @@
   function closeDrawer() {
     $('drawer').classList.add('hidden');
     $('scrim').classList.add('hidden');
+    if (state.evoStream) { state.evoStream.abort(); state.evoStream = null; }
   }
 
   // -------------------------------------------------------------------------

@@ -12,6 +12,7 @@ Environment:
     SOJOURNER_API_BASE      default OpenAI-compatible endpoint for custom backend
     SOJOURNER_API_KEY       default API key for custom backend
     SOJOURNER_MODEL         default model id
+    SOJOURNER_EVOLUTION     enable self-evolution jobs on public hosts (1 | 0; default off there)
 
 Endpoints:
     GET  /                       web app
@@ -23,6 +24,11 @@ Endpoints:
     DELETE /api/conversations    clear all conversations
     DELETE /api/conversations/<id>
     POST /api/chat               chat completion (JSON or SSE stream)
+    GET  /api/evolution          self-evolution state, history and capabilities
+    POST /api/evolution          start a self-evolution job (dry-run | baseline | full)
+    GET  /api/evolution/jobs/<id>
+    POST /api/evolution/jobs/<id>/cancel
+    GET  /api/evolution/stream?job=<id>   SSE live log stream
 """
 
 from __future__ import annotations
@@ -39,6 +45,8 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+from .evolution_jobs import EvolutionManager
 
 HERE = Path(__file__).resolve().parent
 STATIC_DIR = HERE / "static"
@@ -479,6 +487,7 @@ def iter_chat_chunks(payload: dict, resolved=None):
 class WebHandler(BaseHTTPRequestHandler):
     server_version = "SojournerWeb/0.1"
     store: ConversationStore = ConversationStore()
+    evolution: EvolutionManager = EvolutionManager()
 
     def log_message(self, fmt: str, *args) -> None:
         print(f"[web] {self.address_string()} - {fmt % args}", flush=True)
@@ -568,6 +577,23 @@ class WebHandler(BaseHTTPRequestHandler):
                 self._err(404, "conversation not found")
             else:
                 self._json(200, {"conversation": conv})
+        elif path == "/api/evolution":
+            self._json(200, self.evolution.status())
+        elif path.startswith("/api/evolution/jobs/"):
+            rest = path[len("/api/evolution/jobs/"):]
+            jid = rest.split("/")[0]
+            job = self.evolution.get_job(jid)
+            if job is None:
+                self._err(404, "job not found")
+            else:
+                self._json(200, {"job": job})
+        elif path == "/api/evolution/stream":
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            jid = (q.get("job") or [""])[0]
+            if not self.evolution.get_job(jid):
+                self._err(404, "job not found")
+            else:
+                self._evolution_stream(jid)
         elif path.startswith("/static/"):
             self._static(path[len("/static/"):])
         elif path in ("/favicon.ico", "/favicon.svg", "/logo.svg"):
@@ -603,6 +629,22 @@ class WebHandler(BaseHTTPRequestHandler):
                 self._json(200, {"conversation": self.store.save(payload)})
             except ValueError as exc:
                 self._err(400, str(exc))
+        elif path == "/api/evolution":
+            try:
+                job = self.evolution.start(payload)
+                self._json(202, {"job": job})
+            except ValueError as exc:
+                self._err(400, str(exc))
+            except PermissionError as exc:
+                self._err(403, str(exc))
+            except RuntimeError as exc:
+                self._err(409, str(exc))
+        elif re.fullmatch(r"/api/evolution/jobs/[A-Za-z0-9_-]+/cancel", path):
+            jid = path.split("/")[4]
+            try:
+                self._json(200, {"job": self.evolution.cancel(jid)})
+            except KeyError:
+                self._err(404, "job not found")
         elif path == "/api/chat":
             messages = payload.get("messages")
             if not isinstance(messages, list) or not messages:
@@ -624,6 +666,38 @@ class WebHandler(BaseHTTPRequestHandler):
                 self._err(404, "conversation not found")
         else:
             self._err(404, f"unknown path: {path}")
+
+    def _evolution_stream(self, jid: str) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        seen = 0
+        last_state = None
+        try:
+            for _ in range(1800):  # up to 12 minutes
+                job = self.evolution.get_job(jid)
+                if job is None:
+                    break
+                lines = job["lines"]
+                for line in lines[seen:]:
+                    self.wfile.write(("data: " + json.dumps({"line": line}, ensure_ascii=False) + "\n\n").encode("utf-8"))
+                seen = len(lines)
+                snapshot = {"status": job["status"], "exit_code": job["exit_code"],
+                            "finished": job["finished"], "result": job["result"]}
+                if snapshot != last_state:
+                    self.wfile.write(("data: " + json.dumps({"job": snapshot}, ensure_ascii=False) + "\n\n").encode("utf-8"))
+                    last_state = snapshot
+                self.wfile.flush()
+                if job["status"] in ("done", "failed", "cancelled"):
+                    break
+                time.sleep(0.4)
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def _chat(self, payload: dict) -> None:
         try:
@@ -679,10 +753,14 @@ class WebHandler(BaseHTTPRequestHandler):
 
 
 def build_server(host: str | None = None, port: int | None = None,
-                 store: ConversationStore | None = None) -> ThreadingHTTPServer:
+                 store: ConversationStore | None = None,
+                 evolution: EvolutionManager | None = None) -> ThreadingHTTPServer:
     port = int(port if port is not None else os.environ.get("PORT", 8766))
     host = host or os.environ.get("HOST", "0.0.0.0" if os.environ.get("PORT") else "127.0.0.1")
-    handler = type("BoundWebHandler", (WebHandler,), {"store": store or WebHandler.store})
+    public_host = host not in ("127.0.0.1", "localhost", "::1")
+    evo = evolution or (EvolutionManager(public_host=True) if public_host else WebHandler.evolution)
+    handler = type("BoundWebHandler", (WebHandler,),
+                   {"store": store or WebHandler.store, "evolution": evo})
     return ThreadingHTTPServer((host, port), handler)
 
 

@@ -1,0 +1,215 @@
+"""Job runner for Sojourner's environment-verified self-evolution loop.
+
+Reuses the exact CLI entrypoint (``python -m sojourner.cli evolve``) so the web UI
+and the terminal share one implementation, one promotion gate and one state file.
+No external model or API token is ever involved.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+MAX_LOG_LINES = 200
+MODES = frozenset(("dry-run", "baseline", "full"))
+
+
+def _jsonl(path: Path) -> list[dict]:
+    try:
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    except (OSError, ValueError):
+        return []
+
+
+def _bool_env(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+class EvolutionManager:
+    """Single-flight background runner with a bounded log buffer and live SSE reads."""
+
+    def __init__(self, root: Path | None = None, enabled: bool | None = None,
+                 public_host: bool = False):
+        self.root = Path(root) if root else ROOT
+        if enabled is None:
+            # Enabled by default only for loopback deployments; public hosts must opt in.
+            env = os.environ.get("SOJOURNER_EVOLUTION")
+            enabled = _bool_env("SOJOURNER_EVOLUTION", False) if env else not public_host
+        self.enabled = bool(enabled)
+        self._lock = threading.RLock()
+        self.jobs: dict[str, dict] = {}
+        self._proc: subprocess.Popen | None = None
+
+    def state_dir(self) -> Path:
+        return self.root / "evolution"
+
+    def state(self) -> dict:
+        try:
+            data = json.loads((self.state_dir() / "state.json").read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def history(self, limit: int = 20) -> list[dict]:
+        entries = _jsonl(self.state_dir() / "history.jsonl")
+        return entries[-limit:][::-1]
+
+    def counts(self) -> dict:
+        def lines(name: str) -> int:
+            try:
+                return sum(1 for line in (self.root / name).read_text(encoding="utf-8").splitlines()
+                           if line.strip())
+            except OSError:
+                return 0
+        return {
+            "seed_sft": lines("data/sft.jsonl"),
+            "auto_sft": lines("data/auto_sft.jsonl"),
+            "total_sft": lines("data/sft.jsonl") + lines("data/auto_sft.jsonl"),
+        }
+
+    def capabilities(self) -> dict:
+        return {
+            "merged_model": (self.root / "checkpoints/sojourner-lora-merged/config.json").is_file(),
+            "base_model": (self.root / "models/DeepSeek-R1-Distill-Qwen-1.5B/config.json").is_file(),
+            "trainer": (self.root / "train/train_lora.py").is_file(),
+        }
+
+    def status(self) -> dict:
+        with self._lock:
+            running = next((j for j in self.jobs.values() if j["status"] in ("queued", "running")), None)
+            jobs = list(self.jobs.values())[-8:][::-1]
+        return {
+            "enabled": self.enabled,
+            "running": running["id"] if running else None,
+            "modes": sorted(MODES),
+            "state": self.state(),
+            "history": self.history(),
+            "counts": self.counts(),
+            "capabilities": self.capabilities(),
+            "jobs": jobs,
+            "note": "环境验证式自改进：合成任务 → 真实工具执行校验 → SFT 去重合并 → LoRA 训练 → 同一校验评测 → 仅严格改善才晋升。全程本地，不调用外部模型或平台 token。",
+        }
+
+    def get_job(self, jid: str) -> dict | None:
+        with self._lock:
+            return dict(self.jobs.get(jid) or {}) or None
+
+    def _command(self, mode: str, opts: dict) -> list[str]:
+        cmd = [sys.executable, "-m", "sojourner.cli", "evolve"]
+        per_cycle = max(1, min(24, int(opts.get("per_cycle", 6))))
+        seed = int(opts.get("seed", 42))
+        cmd += ["--per-cycle", str(per_cycle), "--seed", str(seed)]
+        if mode == "dry-run":
+            cmd += ["--dry-run", "--cycles", str(max(1, min(5, int(opts.get("cycles", 1)))))]
+        elif mode == "baseline":
+            cmd += ["--cycles", "0", "--eval-baseline",
+                    "--eval-limit", str(max(1, min(8, int(opts.get("eval_limit", 2))))),
+                    "--eval-max-steps", str(max(1, min(32, int(opts.get("eval_max_steps", 4)))))]
+        else:
+            cmd += ["--cycles", "1", "--eval-baseline",
+                    "--max-steps", str(max(1, min(100, int(opts.get("max_steps", 12))))),
+                    "--max-len", "1024", "--grad-accum", "2",
+                    "--eval-limit", str(max(1, min(8, int(opts.get("eval_limit", 2))))),
+                    "--eval-max-steps", str(max(1, min(32, int(opts.get("eval_max_steps", 4)))))]
+            if opts.get("device") == "cpu":
+                cmd += ["--device", "cpu"]
+        return cmd
+
+    def start(self, payload: dict) -> dict:
+        mode = str(payload.get("mode") or "dry-run")
+        if mode not in MODES:
+            raise ValueError("mode must be dry-run, baseline or full")
+        if not self.enabled:
+            raise PermissionError("自进化执行未启用：在公开部署时请设置 SOJOURNER_EVOLUTION=1，或在本地回环地址运行")
+        with self._lock:
+            if any(j["status"] in ("queued", "running") for j in self.jobs.values()):
+                raise RuntimeError("已有自进化任务在运行，请等待完成或先停止")
+            jid = uuid.uuid4().hex[:12]
+            job = {
+                "id": jid, "mode": mode, "status": "queued",
+                "started": time.strftime("%Y-%m-%dT%H:%M:%S"), "finished": None,
+                "exit_code": None, "lines": [], "command": None, "result": None,
+            }
+            self.jobs[jid] = job
+
+        try:
+            cmd = self._command(mode, payload)
+        except (TypeError, ValueError) as exc:
+            with self._lock:
+                job.update(status="failed", finished=time.strftime("%Y-%m-%dT%H:%M:%S"),
+                           lines=[f"参数错误：{exc}"])
+            raise ValueError(str(exc)) from exc
+
+        with self._lock:
+            job["command"] = " ".join(cmd)
+            job["status"] = "running"
+        threading.Thread(target=self._execute, args=(jid, cmd), daemon=True).start()
+        return dict(job)
+
+    def _append(self, jid: str, text: str) -> None:
+        with self._lock:
+            job = self.jobs[jid]
+            for line in text.splitlines() or [""]:
+                job["lines"].append(line[:500])
+            if len(job["lines"]) > MAX_LOG_LINES:
+                job["lines"] = job["lines"][-MAX_LOG_LINES:]
+
+    def _execute(self, jid: str, cmd: list[str]) -> None:
+        try:
+            proc = subprocess.Popen(
+                cmd, cwd=str(self.root), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace", bufsize=1,
+                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1",
+                     "PYTHONPATH": str(self.root) + os.pathsep + os.environ.get("PYTHONPATH", "")},
+            )
+            with self._lock:
+                self._proc = proc
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                self._append(jid, line.rstrip("\r\n"))
+            code = proc.wait()
+        except Exception as exc:
+            self._append(jid, f"任务启动失败：{exc}")
+            code = -1
+        finally:
+            with self._lock:
+                self._proc = None
+                job = self.jobs[jid]
+                job["exit_code"] = code
+                job["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+                if job["status"] == "running":
+                    job["status"] = "done" if code == 0 else "failed"
+                if job["status"] != "cancelled":
+                    hist = self.history(limit=1)
+                    job["result"] = hist[0] if hist else None
+                final_status = job["status"]
+            # Never call a lock-acquiring helper while holding the lock.
+            self._append(jid, f"[runner] status={final_status} exit={code}")
+
+    def cancel(self, jid: str) -> dict:
+        with self._lock:
+            job = self.jobs.get(jid)
+            if job is None:
+                raise KeyError("job not found")
+            if job["status"] not in ("queued", "running"):
+                return dict(job)
+            job["status"] = "cancelled"
+            proc = self._proc
+        if proc and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        self._append(jid, "[runner] cancelled by user")
+        return dict(job)

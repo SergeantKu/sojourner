@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from sojourner.web import server  # noqa: E402
+from sojourner.web.evolution_jobs import MODES, EvolutionManager  # noqa: E402
 
 
 class StoreTests(unittest.TestCase):
@@ -193,6 +194,119 @@ class HttpTests(unittest.TestCase):
         self.assertIn("text/event-stream", headers.get("Content-Type", ""))
         self.assertIn("data:", body)
         self.assertIn("[DONE]", body)
+
+
+class FakeEvolutionManager(EvolutionManager):
+    """Exercises the HTTP/SSE plumbing without spawning a real training subprocess."""
+
+    def __init__(self, root, enabled=True):
+        super().__init__(root=root, enabled=enabled)
+        self.started = []
+
+    def start(self, payload):
+        mode = str(payload.get("mode") or "dry-run")
+        if mode not in MODES:
+            raise ValueError("bad mode")
+        if not self.enabled:
+            raise PermissionError("disabled")
+        job = {"id": "job1", "mode": mode, "status": "done", "started": "2027-01-01T00:00:00",
+               "finished": "2027-01-01T00:00:01", "exit_code": 0,
+               "lines": ["[test] evolution ok"], "command": "fake", "result": None}
+        self.jobs["job1"] = job
+        self.started.append(mode)
+        return dict(job)
+
+
+class EvolutionWebTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        root = Path(cls.tmp.name)
+        (root / "evolution").mkdir()
+        (root / "evolution" / "state.json").write_text(
+            json.dumps({"version": 1, "cycles": 2, "best": {"passed": 0, "total": 2}}), encoding="utf-8")
+        (root / "evolution" / "history.jsonl").write_text(
+            json.dumps({"cycle": 2, "decision": {"promoted": False, "reason": "no improvement"}}) + "\n",
+            encoding="utf-8")
+        (root / "data").mkdir()
+        (root / "data" / "sft.jsonl").write_text('{"messages": []}\n', encoding="utf-8")
+        cls.manager = FakeEvolutionManager(root)
+        cls.httpd = server.build_server(host="127.0.0.1", port=0,
+                                        store=server.ConversationStore(root / "convs.json"),
+                                        evolution=cls.manager)
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        cls.tmp.cleanup()
+
+    def test_status_reports_state_history_and_counts(self):
+        with urllib.request.urlopen(self.base + "/api/evolution", timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        self.assertTrue(data["enabled"])
+        self.assertEqual(data["state"]["cycles"], 2)
+        self.assertEqual(len(data["history"]), 1)
+        self.assertEqual(data["counts"]["seed_sft"], 1)
+        self.assertIn("dry-run", data["modes"])
+
+    def test_start_job_and_stream(self):
+        req = urllib.request.Request(self.base + "/api/evolution",
+                                     data=json.dumps({"mode": "dry-run"}).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            self.assertEqual(resp.status, 202)
+            job = json.loads(resp.read().decode("utf-8"))["job"]
+        self.assertEqual(job["status"], "done")
+        with urllib.request.urlopen(self.base + "/api/evolution/jobs/job1", timeout=10) as resp:
+            self.assertEqual(json.loads(resp.read().decode("utf-8"))["job"]["id"], "job1")
+        with urllib.request.urlopen(self.base + "/api/evolution/stream?job=job1", timeout=10) as resp:
+            self.assertIn("text/event-stream", resp.headers.get("Content-Type", ""))
+            body = resp.read().decode("utf-8")
+        self.assertIn("[test] evolution ok", body)
+        self.assertIn("[DONE]", body)
+        req = urllib.request.Request(self.base + "/api/evolution/jobs/job1/cancel", method="POST")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            self.assertEqual(resp.status, 200)
+
+    def test_invalid_mode_rejected(self):
+        req = urllib.request.Request(self.base + "/api/evolution",
+                                     data=json.dumps({"mode": "rm -rf"}).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=10)
+        self.assertEqual(ctx.exception.code, 400)
+
+    def test_real_job_runner_does_not_deadlock(self):
+        """Regression: _execute used to call _append while holding a non-reentrant lock."""
+        import sys as _sys
+        import time as _time
+        with tempfile.TemporaryDirectory() as tmp:
+            class EchoEvolution(EvolutionManager):
+                def _command(self, mode, opts):
+                    return [_sys.executable, "-c", "print('evolution ok')"]
+
+            manager = EchoEvolution(root=Path(tmp), enabled=True)
+            job = manager.start({"mode": "dry-run"})
+            deadline = _time.time() + 10
+            while _time.time() < deadline:
+                snapshot = manager.get_job(job["id"])
+                self.assertIn("enabled", manager.status())
+                if snapshot["status"] in ("done", "failed", "cancelled"):
+                    break
+                _time.sleep(0.1)
+            self.assertEqual(snapshot["status"], "done")
+            self.assertEqual(snapshot["exit_code"], 0)
+            self.assertIn("evolution ok", snapshot["lines"])
+            self.assertTrue(any(l.startswith("[runner] status=done") for l in snapshot["lines"]))
+
+    def test_public_host_disables_evolution_unless_opted_in(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            evo = EvolutionManager(root=Path(tmp), public_host=True)
+            self.assertFalse(evo.enabled)
 
 
 if __name__ == "__main__":

@@ -245,6 +245,24 @@ kbd { font: 10px/1 ui-monospace, Consolas, monospace; color: var(--muted);
 .kv { display: flex; justify-content: space-between; font-size: 12px; padding: 7px 0; border-bottom: 1px solid var(--line-soft); }
 .kv span:first-child { color: var(--muted); }
 
+/* Self-evolution panel */
+.evo-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.evo-card { background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.evo-card .k { font-size: 11px; color: var(--muted); }
+.evo-card .v { font-size: 17px; font-weight: 700; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; }
+.evo-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.evo-log { background: var(--code-bg); border: 1px solid var(--line); border-radius: 9px;
+           padding: 10px; font: 11px/1.55 ui-monospace, Consolas, monospace; color: #c8d3ea;
+           max-height: 210px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+.evo-entry { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px;
+             background: var(--surface-2); font-size: 12px; }
+.evo-entry .row { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.evo-tag { font-size: 10px; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+.evo-tag.ok { color: var(--ok); border-color: rgba(82,214,155,.4); }
+.evo-tag.no { color: #f0b45b; border-color: rgba(240,180,91,.4); }
+.evo-entry .detail { color: var(--muted); font-size: 11px; line-height: 1.5; }
+.evo-note { font-size: 11px; color: var(--muted); line-height: 1.6; }
+
 /* Toast */
 .toast-wrap { position: fixed; bottom: 20px; right: 20px; z-index: 80; display: flex; flex-direction: column; gap: 8px; }
 .toast { background: var(--surface-3); border: 1px solid var(--line); color: var(--fg);
