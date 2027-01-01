@@ -6,7 +6,7 @@ or ``sojourner web``) and as a standalone deployable directory (``python server.
 Environment:
     PORT                    listening port (default 8766)
     HOST                    bind address (default 0.0.0.0 when PORT is set, else 127.0.0.1)
-    SOJOURNER_DOMAIN        brand domain (default sojournerai.com)
+    SOJOURNER_DOMAIN        brand domain (default sojourner-ai.com)
     SOJOURNER_BACKEND       auto | demo | local | custom (default auto)
     SOJOURNER_LOCAL_URL     local Sojourner OpenAI-compatible endpoint
     SOJOURNER_API_BASE      default OpenAI-compatible endpoint for custom backend
@@ -70,7 +70,7 @@ STATIC_DIR = HERE / "static"
 DATA_DIR = HERE / "data"
 MAX_BODY = 4 * 1024 * 1024
 
-DOMAIN = os.environ.get("SOJOURNER_DOMAIN", "sojournerai.com")
+DOMAIN = os.environ.get("SOJOURNER_DOMAIN", "sojourner-ai.com")
 DEFAULT_LOCAL_URL = os.environ.get("SOJOURNER_LOCAL_URL", "http://127.0.0.1:8765/v1")
 DEFAULT_API_BASE = os.environ.get("SOJOURNER_API_BASE", "")
 DEFAULT_API_KEY = os.environ.get("SOJOURNER_API_KEY", "")

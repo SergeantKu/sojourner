@@ -105,7 +105,7 @@ def _cmd_web(args: argparse.Namespace) -> int:
     host = args.host or os.environ.get("HOST", "0.0.0.0" if os.environ.get("PORT") else "127.0.0.1")
     httpd = build_server(host=host, port=port)
     url = f"http://127.0.0.1:{port}/"
-    print(f"Sojourner AI web: http://{host}:{port}/  (domain=sojournerai.com)", flush=True)
+    print(f"Sojourner AI web: http://{host}:{port}/  (domain=sojourner-ai.com)", flush=True)
     if args.open:
         import threading
         import webbrowser
@@ -201,7 +201,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_serve_args(launch, "checkpoints/sojourner-lora-merged")
     launch.set_defaults(func=_cmd_serve, open=True)
 
-    web = sub.add_parser("web", help="serve the Sojourner AI web app (sojournerai.com)")
+    web = sub.add_parser("web", help="serve the Sojourner AI web app (sojourner-ai.com)")
     web.add_argument("--host", default=None, help="bind address (default: PORT env -> 0.0.0.0, else 127.0.0.1)")
     web.add_argument("--port", type=int, default=None, help="port (default: PORT env or 8766)")
     web.add_argument("--open", action="store_true", help="open the web app in a browser")

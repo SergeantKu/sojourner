@@ -89,7 +89,7 @@ class SourceBundleTests(unittest.TestCase):
             cache = root / "cache"
             data = downloads.catalog(root, cache_dir=cache)
             self.assertEqual(data["license"], "MIT")
-            self.assertEqual(data["domain"], "sojournerai.com")
+            self.assertEqual(data["domain"], "sojourner-ai.com")
             names = [item["name"] for item in data["items"]]
             self.assertIn(f"sojourner-{downloads.VERSION}-source.zip", names)
             self.assertIn("start-termux.sh", names)

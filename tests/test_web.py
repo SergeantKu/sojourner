@@ -181,7 +181,7 @@ class HttpTests(unittest.TestCase):
     def test_static_and_config(self):
         status, body, headers = self._get("/")
         self.assertEqual(status, 200)
-        self.assertIn("sojournerai.com", body)
+        self.assertIn("sojourner-ai.com", body)
         self.assertIn("Sojourner AI", body)
         self.assertNotIn("cdn.jsdelivr.net", body)
         self.assertEqual(headers.get("X-Content-Type-Options"), "nosniff")
@@ -193,7 +193,7 @@ class HttpTests(unittest.TestCase):
         s, body, _ = self._get("/api/config")
         self.assertEqual(s, 200)
         cfg = json.loads(body)
-        self.assertEqual(cfg["domain"], "sojournerai.com")
+        self.assertEqual(cfg["domain"], "sojourner-ai.com")
         self.assertGreaterEqual(len(cfg["prompts"]), 4)
         self.assertIn("streaming", cfg["features"])
 
@@ -227,7 +227,7 @@ class HttpTests(unittest.TestCase):
         s, body, _ = self._get("/api/health")
         self.assertEqual(s, 200)
         data = json.loads(body)
-        self.assertEqual(data["domain"], "sojournerai.com")
+        self.assertEqual(data["domain"], "sojourner-ai.com")
         self.assertIn("local_available", data)
         self.assertIsInstance(data["local_available"], bool)
 

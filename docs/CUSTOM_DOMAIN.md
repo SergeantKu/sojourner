@@ -1,4 +1,4 @@
-# 自定义域名上线指南（以 sojournerai.com 为例）
+# 自定义域名上线指南（以 sojourner-ai.com 为例）
 
 ## 现状核查（2027-01-01 实测）
 
@@ -14,7 +14,7 @@
 python - <<'EOF'
 import socket
 with socket.create_connection(('whois.verisign-grs.com', 43), timeout=10) as s:
-    s.sendall(b'sojournerai.com\r\n')
+    s.sendall(b'sojourner-ai.com\r\n')
     print(s.recv(65536).decode('utf-8', 'replace'))
 EOF
 ```
@@ -23,7 +23,7 @@ EOF
 
 ## 路线 A：域名是你（或你的腾讯云账号）注册的
 
-登录 [腾讯云 DNSPod 控制台](https://console.dnspod.cn) → 「我的域名」→ sojournerai.com → 「添加记录」，按所选托管路线添加解析。
+登录 [腾讯云 DNSPod 控制台](https://console.dnspod.cn) → 「我的域名」→ sojourner-ai.com → 「添加记录」，按所选托管路线添加解析。
 
 ### A1. 家用电脑托管（免费，推荐先用这条）
 
@@ -35,12 +35,12 @@ EOF
 # 2. 家用电脑上：
 cloudwall tunnel login                      # 浏览器授权
 cloudflared tunnel create sojourner
-cloudflared tunnel route dns sojourner sojournerai.com
+cloudflared tunnel route dns sojourner sojourner-ai.com
 # 3. ~/.cloudflared/config.yml：
 #    tunnel: sojourner
 #    credentials-file: <上一步生成的 .json 路径>
 #    ingress:
-#      - hostname: sojournerai.com
+#      - hostname: sojourner-ai.com
 #        service: http://localhost:8766
 #      - service: http_status:404
 # 4. 启动 Sojourner 与隧道（开机自启可用 cloudflared service install）：
@@ -48,7 +48,7 @@ python -m sojourner.web.server              # 本机 8766
 cloudflared tunnel run sojourner
 ```
 
-此后 https://sojournerai.com 即是你电脑上完整的 Sojourner AI（含本地模型与自进化——本机回环启动，面板默认可用）。
+此后 https://sojourner-ai.com 即是你电脑上完整的 Sojourner AI（含本地模型与自进化——本机回环启动，面板默认可用）。
 
 ### A2. 云服务器托管
 
@@ -61,7 +61,7 @@ cloudflared tunnel run sojourner
 python -m pip install -e .
 nohup python -m sojourner.web.server --port 8766 >/dev/null 2>&1 &
 # /etc/caddy/Caddyfile：
-#   sojournerai.com {
+#   sojourner-ai.com {
 #       reverse_proxy 127.0.0.1:8766
 #   }
 sudo systemctl enable --now caddy

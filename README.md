@@ -101,7 +101,7 @@ sojourner/
 │   ├── serve.py          #   本地 OpenAI 兼容 HTTP 服务（stdlib，零平台 token）
 │   ├── ui.py             #   自包含本地聊天页（无 CDN、无外部请求）
 │   ├── cli.py            #   命令行入口：run / export / serve / launch / web / evolve
-│   └── web/              #   网页版后端与静态资源（stdlib，sojournerai.com）
+│   └── web/              #   网页版后端与静态资源（stdlib，sojourner-ai.com）
 │       ├── server.py     #   单端口 HTTP 服务：静态资源 / 会话 / SSE / 流式下载 / 数据 API
 │       ├── downloads.py  #   免费开源包与跨平台脚本生成、模型权重流式 ZIP
 │       ├── evolution_jobs.py # 网页自进化任务执行器（复用 CLI 与晋升门）
@@ -144,7 +144,7 @@ sojourner/
 | 上下文变长后压缩旧工具输出 | `agent.py::_compact` |
 | 把运行过程沉淀为训练数据 | `trace.py`：每次运行写 JSONL 轨迹，成功运行可导出 `{"messages": [...]}` |
 
-## 网页版 Sojourner AI（sojournerai.com）
+## 网页版 Sojourner AI（sojourner-ai.com）
 
 一个完整的 AI 平台式网页前端，纯标准库后端 + 零依赖前端，单端口即可部署：
 
@@ -153,7 +153,7 @@ sojourner web --port 8766            # 或 python -m sojourner.web.server
 # 部署环境：PORT=8766 HOST=0.0.0.0 python -m sojourner.web.server
 ```
 
-浏览器打开 `http://127.0.0.1:8766/`；品牌域名为 **sojournerai.com**（`<link rel="canonical">`、标题、manifest、图标均已配置）。
+浏览器打开 `http://127.0.0.1:8766/`；品牌域名为 **sojourner-ai.com**（`<link rel="canonical">`、标题、manifest、图标均已配置）。
 
 **功能**：多会话管理（新建/全文搜索/置顶/重命名/删除/批量导出/清空）、Markdown 与代码块一键复制、SSE 流式输出与停止生成、重新生成/编辑消息、工具调用折叠展示、提示词库与 `/` 斜杠指令、文本/代码文件附加上下文、Markdown/JSON 导入导出、深浅主题、快捷键（⌘K 搜索 / Alt+N 新对话 / Esc 停止）、PWA manifest、移动端适配。
 
@@ -223,7 +223,7 @@ python scripts/build_site.py --no-data                 # 无状态构建
 - `custom`：任意 OpenAI 兼容接口（API Key 仅存浏览器 localStorage，不写入服务器）；
 - `demo`：无需模型，用于预览完整交互。
 
-**域名绑定**：把 `sojournerai.com`（以及可选的 `www`）的 DNS 解析指向部署服务的公网 IP 或 CNAME 到托管平台分配的域名，再在托管平台添加该自定义域名并开启 HTTPS。本仓库不代管域名注册与 DNS 记录。
+**域名绑定**：把 `sojourner-ai.com`（以及可选的 `www`）的 DNS 解析指向部署服务的公网 IP 或 CNAME 到托管平台分配的域名，再在托管平台添加该自定义域名并开启 HTTPS。本仓库不代管域名注册与 DNS 记录。
 
 ## 本地模型服务（零 token、无限使用）
 

@@ -1,7 +1,7 @@
 {
   "name": "Sojourner AI",
   "short_name": "Sojourner",
-  "description": "开源、本地优先的 AI 助手 · sojournerai.com",
+  "description": "开源、本地优先的 AI 助手 · sojourner-ai.com",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

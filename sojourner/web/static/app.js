@@ -1,4 +1,4 @@
-/* Sojourner AI · sojournerai.com — dependency-free web client */
+/* Sojourner AI · sojourner-ai.com — dependency-free web client */
 (() => {
   'use strict';
   const $ = (id) => document.getElementById(id);
@@ -911,7 +911,7 @@
       $('drawerTitle').textContent = '关于 Sojourner AI';
       body.innerHTML = `
         <div class="about-hero"><img class="about-logo" src="/static/logo.svg" width="64" height="64" alt="Sojourner">
-          <h3>Sojourner AI</h3><p>sojournerai.com · 开源、本地优先</p></div>
+          <h3>Sojourner AI</h3><p>sojourner-ai.com · 开源、本地优先</p></div>
         <div class="section-title">能力</div>
         <ul class="about-list">
           <li>多会话管理、搜索、置顶、重命名与导入导出</li>
@@ -924,7 +924,7 @@
           <li>深度/浅色主题、快捷键、移动端适配</li>
         </ul>
         <div class="section-title">信息</div>
-        <div class="kv"><span>域名</span><span>sojournerai.com</span></div>
+        <div class="kv"><span>域名</span><span>sojourner-ai.com</span></div>
         <div class="kv"><span>作者</span><span>Shaojun Gu</span></div>
         <div class="kv"><span>许可证</span><span>MIT</span></div>
         <div class="kv"><span>开源仓库</span><a href="https://github.com/SergeantKu/sojourner" target="_blank" rel="noopener">GitHub ↗</a></div>

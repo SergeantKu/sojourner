@@ -24,7 +24,7 @@ from typing import Iterator
 
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = "0.1.0"
-DOMAIN = os.environ.get("SOJOURNER_DOMAIN", "sojournerai.com")
+DOMAIN = os.environ.get("SOJOURNER_DOMAIN", "sojourner-ai.com")
 BASE_MODEL_REPO = "deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B"
 BASE_MODEL_FILES = (
     "config.json",
