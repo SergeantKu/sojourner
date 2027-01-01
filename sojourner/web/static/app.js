@@ -36,6 +36,7 @@
     evoStream: null,
     evoStreamId: null,
     evoOpts: { ...loadEvoOpts() },
+    downloads: null,
   };
 
   function loadEvoOpts() {
@@ -663,7 +664,80 @@
   }
 
   // -------------------------------------------------------------------------
-  // Drawers: settings / prompts / evolution / about
+  // Downloads & cross-device deployment
+  // -------------------------------------------------------------------------
+  function fmtSize(n) {
+    if (!Number.isFinite(n) || n < 0) return '—';
+    if (n < 1024) return n + ' B';
+    if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+    if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
+    return (n / 1073741824).toFixed(2) + ' GB';
+  }
+
+  function downloadCard(a) {
+    const kind = a.kind === 'source' ? '开源包' : a.kind === 'model' ? '模型权重' : '启动脚本';
+    const hash = a.sha256 && a.sha256.length === 64 ? ` · SHA256 ${esc(a.sha256.slice(0, 12))}…` : '';
+    return `<div class="dl-item">
+      <div class="dl-head"><strong>${esc(a.title)}</strong><span class="evo-tag">${esc(kind)}</span></div>
+      <div class="dl-desc">${esc(a.note)}</div>
+      <div class="dl-meta"><span>${esc(a.platform)}</span><span>${fmtSize(a.size)}${hash}</span></div>
+      <a class="btn primary dl-btn" href="${esc(a.url)}" download="${esc(a.name)}">⬇ 下载 ${esc(a.name)}</a>
+    </div>`;
+  }
+
+  function renderDownloadsBody() {
+    const d = state.downloads;
+    if (!d) return '<div class="evo-note">正在加载下载清单…</div>';
+    const groups = [
+      ['完整开源包（解压即用）', d.items.filter((i) => i.kind === 'source')],
+      ['各平台一键启动脚本', d.items.filter((i) => i.kind === 'script')],
+      ['本地模型权重（按需流式打包，可选）', d.items.filter((i) => i.kind === 'model')],
+    ];
+    const lan = d.lan_url
+      ? `<div class="dl-lan">同一 Wi-Fi 下，手机 / 平板打开
+          <a href="${esc(d.lan_url)}" target="_blank" rel="noopener">${esc(d.lan_url)}</a>
+          <button class="btn" id="copyLanBtn" type="button">复制地址</button></div>`
+      : `<div class="evo-note">未自动检测到私有局域网 IP：在电脑终端运行 <code>ipconfig</code>（Windows）
+          或 <code>hostname -I</code>（macOS/Linux）查看；手机与电脑连同一 Wi-Fi 后访问
+          <code>http://&lt;电脑IP&gt;:8766/</code>。</div>`;
+    return `
+      <div class="dl-banner"><strong>${esc(d.price)}</strong>
+        <div>MIT 开源 · 作者 Shaojun Gu · <a href="https://github.com/SergeantKu/sojourner" target="_blank" rel="noopener">GitHub 源码 ↗</a></div>
+        <div>品牌域名：<code>${esc(d.domain)}</code> · 版本 v${esc(d.version)}</div>
+      </div>
+      <div class="section-title">电脑 / 平板 / 手机都能用</div>
+      ${lan}
+      <div class="dl-steps">
+        <div><strong>1. 电脑本地部署</strong>：下载开源包，运行对应平台的启动脚本（Windows 双击 <code>start-windows.bat</code>，macOS/Linux 执行 <code>sh start-macos.sh</code> / <code>sh start-linux.sh</code>），打开 <code>http://localhost:8766/</code>。</div>
+        <div><strong>2. 平板与手机</strong>：连同一 Wi-Fi 访问上方局域网地址；用浏览器「添加到主屏幕 / 安装应用」即可全屏使用（PWA）。无需在手机上安装 PyTorch。</div>
+        <div><strong>3. Android 本地运行（可选）</strong>：在 Termux 中解压并运行 <code>sh start-termux.sh</code>；iOS 可在 iSH 运行或用 Safari 连接电脑端。</div>
+        <div><strong>4. 获取本地模型</strong>：运行 <code>python fetch-model.py</code> 下载 MIT 底座（约 3.4GB），或下载下方已合并的 Sojourner 权重；在「设置」选「本地模型」即可零 token 无限使用。</div>
+      </div>
+      ${(d.notes || []).map((n) => `<div class="evo-note">· ${esc(n)}</div>`).join('')}
+      <div class="section-title">下载清单</div>
+      ${groups.filter(([, items]) => items.length).map(([title, items]) =>
+        `<div class="dl-group-title">${esc(title)}</div>` + items.map(downloadCard).join('')).join('')}
+      <div class="evo-note">所有下载均 served 自本机（同源、无第三方 CDN），不含任何 API 密钥或私人会话记录。</div>
+    `;
+    if (d.lan_url && $('copyLanBtn')) {
+      $('copyLanBtn').onclick = async () => {
+        try { await copyText(d.lan_url); toast('局域网地址已复制'); }
+        catch (err) { toast(err.message, true); }
+      };
+    }
+  }
+
+  async function refreshDownloads() {
+    try {
+      state.downloads = await api('/api/downloads');
+      if (!$('drawer').classList.contains('hidden') && $('drawerTitle').textContent === '下载 / 部署') {
+        $('drawerBody').innerHTML = renderDownloadsBody();
+      }
+    } catch (err) { toast('读取下载清单失败：' + err.message, true); }
+  }
+
+  // -------------------------------------------------------------------------
+  // Drawers: settings / prompts / downloads / evolution / about
   // -------------------------------------------------------------------------
   function openDrawer(panel) {
     $('drawer').classList.remove('hidden');
@@ -770,6 +844,10 @@
         $('input').value = b.dataset.template;
         $('input').focus(); closeDrawer();
       });
+    } else if (panel === 'downloads') {
+      $('drawerTitle').textContent = '下载 / 部署';
+      body.innerHTML = '<div class="evo-note">正在加载下载清单…</div>';
+      refreshDownloads();
     } else if (panel === 'evolution') {
       $('drawerTitle').textContent = '自进化';
       body.innerHTML = '<div class="evo-note">正在加载自进化状态…</div>';
@@ -786,6 +864,7 @@
           <li>SSE 流式输出、随时停止、重新生成</li>
           <li>本地模型 / 自定义 OpenAI 兼容接口 / 演示模式</li>
           <li>环境验证式自进化面板：干跑校验、基线测量、完整轮次与实时日志</li>
+          <li>免费开源下载与跨设备部署：源码包、电脑/平板/手机启动脚本、模型权重流式下载、PWA</li>
           <li>深度/浅色主题、快捷键、移动端适配</li>
         </ul>
         <div class="section-title">信息</div>
@@ -868,6 +947,7 @@
     $('sidebarClose').onclick = () => $('app').classList.add('sidebar-off');
     $('exportBtn').onclick = exportChat;
     $('settingsBtn').onclick = $('openSettings').onclick = () => openDrawer('settings');
+    $('welcomeDownload').onclick = () => openDrawer('downloads');
     $('drawerClose').onclick = $('scrim').onclick = closeDrawer;
     $('themeBtn').onclick = () => {
       state.theme = state.theme === 'dark' ? 'light' : 'dark';

@@ -1,0 +1,107 @@
+"""Offline tests for free open-source download bundles and launch scripts."""
+
+from __future__ import annotations
+
+import io
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+from sojourner.web import downloads
+
+
+class SourceBundleTests(unittest.TestCase):
+    def test_source_zip_excludes_private_data_and_large_weights(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "README.md").write_text("# Sojourner", encoding="utf-8")
+            (root / "LICENSE").write_text("MIT", encoding="utf-8")
+            (root / ".git").mkdir()
+            (root / ".git" / "config").write_text("secret", encoding="utf-8")
+            (root / "sojourner" / "web" / "data").mkdir(parents=True)
+            (root / "sojourner" / "web" / "data" / "conversations.json").write_text(
+                '{"conversations": {"private": {}}}', encoding="utf-8")
+            (root / "sojourner" / "web" / "static").mkdir(parents=True)
+            (root / "sojourner" / "web" / "static" / "app.js").write_text("// ok", encoding="utf-8")
+            (root / "models" / "big").mkdir(parents=True)
+            (root / "models" / "big" / "model.safetensors").write_bytes(b"x" * 64)
+            (root / "train.log").write_text("log", encoding="utf-8")
+            (root / "data").mkdir()
+            (root / "data" / "sft.jsonl").write_text('{"messages": []}\n', encoding="utf-8")
+
+            target = downloads.build_source_zip(root, dest=root / "cache")
+            self.assertTrue(target.is_file())
+            with zipfile.ZipFile(target) as zf:
+                names = zf.namelist()
+                prefix = f"sojourner-{downloads.VERSION}/"
+                self.assertIn(prefix + "README.md", names)
+                self.assertIn(prefix + "LICENSE", names)
+                self.assertIn(prefix + "sojourner/web/static/app.js", names)
+                self.assertIn(prefix + "data/sft.jsonl", names)
+                self.assertIn(prefix + "start-windows.bat", names)
+                self.assertIn(prefix + "fetch-model.py", names)
+                for bad in (".git/config", "sojourner/web/data/conversations.json",
+                            "models/big/model.safetensors", "train.log"):
+                    self.assertNotIn(prefix + bad, names)
+
+    def test_streamed_model_zip_is_valid_and_size_exact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model = root / "checkpoints" / "sojourner-lora-merged"
+            model.mkdir(parents=True)
+            (model / "config.json").write_text('{"model_type": "qwen2"}', encoding="utf-8")
+            (model / "model.safetensors").write_bytes(b"M" * 4096)
+            (model / "tokenizer.json").write_text('{"version": 1}', encoding="utf-8")
+            prefix = "sojourner-1.5b-merged/"
+
+            expected = downloads.model_zip_size(model, prefix)
+            payload = b"".join(downloads.iter_model_zip(model, prefix))
+            self.assertEqual(len(payload), expected)
+            with zipfile.ZipFile(io.BytesIO(payload)) as zf:
+                self.assertEqual(sorted(zf.namelist()), sorted(prefix + p.name for p in model.iterdir()))
+                self.assertEqual(zf.read(prefix + "model.safetensors"), b"M" * 4096)
+                self.assertEqual(zf.read(prefix + "config.json"), b'{"model_type": "qwen2"}')
+
+    def test_launch_scripts_are_valid_and_bind_lan(self):
+        scripts = downloads._script_texts()
+        self.assertEqual(set(scripts), set(downloads.SCRIPT_NAMES))
+        compile(scripts["fetch-model.py"], "fetch-model.py", "exec")
+        self.assertIn("HOST=0.0.0.0", scripts["start-windows.bat"])
+        for name in ("start-macos.sh", "start-linux.sh", "start-termux.sh", "start-ios.sh"):
+            self.assertIn("export HOST=0.0.0.0", scripts[name])
+            self.assertIn("sojourner.web.server", scripts[name])
+        self.assertIn("huggingface.co", scripts["fetch-model.py"])
+
+    def test_catalog_and_whitelist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "README.md").write_text("MIT", encoding="utf-8")
+            cache = root / "cache"
+            data = downloads.catalog(root, cache_dir=cache)
+            self.assertEqual(data["license"], "MIT")
+            self.assertEqual(data["domain"], "sojournerai.com")
+            names = [item["name"] for item in data["items"]]
+            self.assertIn(f"sojourner-{downloads.VERSION}-source.zip", names)
+            self.assertIn("start-termux.sh", names)
+            self.assertNotIn("sojourner-1.5b-merged.zip", names)  # no local weights in temp root
+
+            ctype, path = downloads.resolve_download("start-linux.sh", root, cache)
+            self.assertIn("text/plain", ctype)
+            self.assertTrue(path.is_file())
+            with self.assertRaises(KeyError):
+                downloads.resolve_download("../../server.py", root, cache)
+            with self.assertRaises(FileNotFoundError):
+                downloads.resolve_download("sojourner-1.5b-merged.zip", root, cache)
+
+    def test_private_lan_ip_filter(self):
+        self.assertEqual(downloads._private_lan_ip("192.168.1.20"), "192.168.1.20")
+        self.assertEqual(downloads._private_lan_ip("10.0.0.5"), "10.0.0.5")
+        self.assertEqual(downloads._private_lan_ip("172.16.2.3"), "172.16.2.3")
+        self.assertEqual(downloads._private_lan_ip("198.18.0.1"), "")
+        self.assertEqual(downloads._private_lan_ip("169.254.1.2"), "")
+        self.assertEqual(downloads._private_lan_ip("127.0.0.1"), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

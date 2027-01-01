@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.client
+import io
 import json
 import sys
 import tempfile
@@ -11,6 +12,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -267,6 +269,89 @@ class EvolutionCommandTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 evo.start({"mode": "dry-run", "per_cycle": "abc"})
             self.assertIsNone(evo.status()["running"])
+
+
+class DownloadHttpTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        root = Path(cls.tmp.name)
+        (root / "README.md").write_text("# Sojourner\n", encoding="utf-8")
+        (root / "LICENSE").write_text("MIT\n", encoding="utf-8")
+        (root / "sojourner/web/data").mkdir(parents=True)
+        (root / "sojourner/web/data" / "conversations.json").write_text(
+            '{"conversations": {}}', encoding="utf-8")
+        cls.cache = root / "cache"
+        cls.httpd = server.build_server(host="127.0.0.1", port=0,
+                                        store=server.ConversationStore(root / "convs.json"),
+                                        downloads_root=root, downloads_cache=cls.cache)
+        cls.port = cls.httpd.server_address[1]
+        cls.base = f"http://127.0.0.1:{cls.port}"
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        cls.tmp.cleanup()
+
+    def _request(self, method, path, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+        conn.request(method, path, headers=headers or {})
+        resp = conn.getresponse()
+        body = resp.read()
+        status, hdrs = resp.status, resp.headers
+        conn.close()
+        return status, hdrs, body
+
+    def test_catalog_and_source_download(self):
+        status, _, body = self._request("GET", "/api/downloads")
+        self.assertEqual(status, 200)
+        data = json.loads(body.decode("utf-8"))
+        self.assertEqual(data["license"], "MIT")
+        self.assertTrue(any(i["kind"] == "source" for i in data["items"]))
+        self.assertTrue(all(i["url"].startswith("/downloads/") for i in data["items"]))
+
+        status, hdrs, body = self._request("GET", "/downloads/" + data["items"][0]["name"])
+        self.assertEqual(status, 200)
+        self.assertIn("attachment;", hdrs.get("Content-Disposition", ""))
+        self.assertEqual(hdrs.get("Accept-Ranges"), "bytes")
+        self.assertEqual(len(body), int(hdrs["Content-Length"]))
+        with zipfile.ZipFile(io.BytesIO(body)) as zf:
+            names = zf.namelist()
+            self.assertTrue(any(n.endswith("/README.md") for n in names))
+            self.assertFalse(any("conversations.json" in n for n in names))
+
+    def test_script_download_head_and_range(self):
+        status, hdrs, body = self._request("GET", "/downloads/start-windows.bat")
+        self.assertEqual(status, 200)
+        self.assertIn(b"HOST=0.0.0.0", body)
+        self.assertEqual(int(hdrs["Content-Length"]), len(body))
+
+        status, hdrs, body = self._request("HEAD", "/downloads/start-windows.bat")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"")
+        self.assertGreater(int(hdrs["Content-Length"]), 0)
+
+        status, hdrs, body = self._request("GET", "/downloads/start-windows.bat",
+                                           {"Range": "bytes=0-9"})
+        self.assertEqual(status, 206)
+        self.assertEqual(body, b"@echo off\n")
+        self.assertTrue(hdrs.get("Content-Range", "").startswith("bytes 0-9/"))
+
+        status, _, _ = self._request("GET", "/downloads/start-windows.bat",
+                                     {"Range": "bytes=99999999-"})
+        self.assertEqual(status, 416)
+
+    def test_invalid_paths_and_cross_origin(self):
+        for path in ("/downloads/../../server.py", "/downloads/unknown.zip",
+                     "/downloads/sojourner-1.5b-merged.zip"):
+            status, _, _ = self._request("GET", path)
+            self.assertEqual(status, 404, path)
+        status, _, _ = self._request("GET", "/downloads/start-linux.sh",
+                                     {"Origin": "http://evil.example"})
+        self.assertEqual(status, 403)
 
 
 class FakeEvolutionManager(EvolutionManager):

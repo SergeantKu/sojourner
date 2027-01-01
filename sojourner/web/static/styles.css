@@ -264,6 +264,29 @@ kbd { font: 10px/1 ui-monospace, Consolas, monospace; color: var(--muted);
 .evo-entry .detail { color: var(--muted); font-size: 11px; line-height: 1.5; }
 .evo-note { font-size: 11px; color: var(--muted); line-height: 1.6; }
 
+/* Downloads / cross-device deployment */
+.dl-banner { border: 1px solid rgba(123,107,255,.35);
+             background: linear-gradient(135deg, rgba(123,107,255,.14), rgba(78,139,255,.08));
+             border-radius: 12px; padding: 12px 14px; font-size: 12px; line-height: 1.75; }
+.dl-banner strong { color: var(--ok); font-size: 13px; }
+.dl-lan { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+          background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px;
+          padding: 10px 12px; font-size: 12px; margin-bottom: 10px; }
+.dl-lan a { color: var(--accent-2); word-break: break-all; }
+.dl-steps { display: grid; gap: 8px; margin-bottom: 10px; }
+.dl-steps > div { font-size: 12px; line-height: 1.6; color: var(--fg-soft);
+                  background: var(--surface-2); border: 1px solid var(--line-soft);
+                  border-radius: 9px; padding: 9px 11px; }
+.dl-steps strong { color: var(--fg); }
+.dl-group-title { font-size: 12px; font-weight: 700; color: var(--fg-soft); margin: 14px 0 8px; }
+.dl-item { border: 1px solid var(--line); border-radius: 11px; background: var(--surface-2);
+           padding: 11px 12px; margin-bottom: 9px; }
+.dl-head { display: flex; align-items: center; gap: 8px; font-size: 13px; flex-wrap: wrap; }
+.dl-desc { font-size: 11px; color: var(--muted); line-height: 1.55; margin: 6px 0; }
+.dl-meta { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+           font-size: 11px; color: var(--muted); margin-bottom: 9px; }
+.dl-btn { text-decoration: none; font-size: 12px; }
+
 /* Toast */
 .toast-wrap { position: fixed; bottom: 20px; right: 20px; z-index: 80; display: flex; flex-direction: column; gap: 8px; }
 .toast { background: var(--surface-3); border: 1px solid var(--line); color: var(--fg);

@@ -62,6 +62,12 @@ class WebFrontendTests(unittest.TestCase):
         self.assertIn("localStorage.setItem('soj_evo_opts'", body)
         self.assertIn("Math.max(low, Math.min(high", body)
 
+    def test_downloads_panel_is_wired(self):
+        html = (ROOT / "sojourner/web/static/index.html").read_text(encoding="utf-8")
+        self.assertIn('data-panel="downloads"', html)
+        self.assertIn('panel === \'downloads\'', self.source)
+        self.assertIn("api('/api/downloads')", self.source)
+
 
 if __name__ == "__main__":
     unittest.main()

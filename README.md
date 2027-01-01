@@ -20,7 +20,7 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 
 | 项目状态 | |
 | --- | --- |
-| 离线单测 | 86 项，全部通过（无需 API / GPU） |
+| 离线单测 | 95 项，全部通过（无需 API / GPU） |
 | 作者 | Shaojun Gu |
 | 许可证 | MIT（代码、SFT 数据、适配器权重） |
 | 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，84 步 / 16.8 分钟 |
@@ -34,6 +34,7 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 - **环境验证式自进化**：`sojourner evolve` 自动「合成任务 → 回放验证 → 累积 SFT → 训练 → 评测 → 达标才晋升」，全程只用本机，失败自动回滚。
 - **真实的 SFT 流水线**：运行轨迹 → `{"messages": [...]}` 数据集 → LoRA/QLoRA 训练 → 合并权重。
 - **DeepSeek 原生工具协议**：`native_format.py` 统一训练渲染与本地推理解析，绕开原版聊天模板的缺陷。
+- **免费开源下载与跨设备本地部署**：网页端「⬇ 下载 / 部署」提供完整源码包、Windows/macOS/Linux/Android(Termux)/iOS 一键启动脚本、MIT 底座下载器与本地模型权重流式打包；手机/平板同一 Wi-Fi 访问或 PWA 安装即可无限使用。
 - **小而透明**：没有魔法依赖，README 里的每个命令都在本仓库实测过。
 
 ## 边界声明（请先读）
@@ -100,7 +101,9 @@ sojourner/
 │   ├── ui.py             #   自包含本地聊天页（无 CDN、无外部请求）
 │   ├── cli.py            #   命令行入口：run / export / serve / launch / web / evolve
 │   └── web/              #   网页版后端与静态资源（stdlib，sojournerai.com）
-│       ├── server.py     #   单端口 HTTP 服务：静态资源 / 会话存储 / SSE 代理
+│       ├── server.py     #   单端口 HTTP 服务：静态资源 / 会话 / SSE / 流式下载
+│       ├── downloads.py  #   免费开源包与跨平台脚本生成、模型权重流式 ZIP
+│       ├── evolution_jobs.py # 网页自进化任务执行器（复用 CLI 与晋升门）
 │       └── static/       #   index.html / styles.css / app.js / logo.svg / manifest
 ├── data/
 │   ├── seed_tasks.jsonl  #   8 个自拟沙箱任务，用于采集轨迹和评测
@@ -122,7 +125,7 @@ sojourner/
 ├── scripts/
 │   └── publish_github.py # 一键创建公开 GitHub 仓库并推送（需自己的 token）
 ├── evolution/           # 自进化状态、逐轮历史与产物（git 忽略）
-├── tests/                # 86 项离线单测（脚本化假模型，无需 API / GPU）
+├── tests/                # 95 项离线单测（脚本化假模型，无需 API / GPU）
 ├── MODEL_CARD.md         # Sojourner-1.5B 模型卡
 ├── CONTRIBUTING.md       # 贡献指南
 ├── pyproject.toml        # 可安装包定义（core 零依赖，train 为可选依赖组）
@@ -157,6 +160,24 @@ sojourner web --port 8766            # 或 python -m sojourner.web.server
 **自进化面板**（侧栏「⟳ 自进化」）：把 `sojourner evolve` 引擎直接接入网页——查看轮次/通过率/已验证轨迹/晋升决策与历史，执行「干跑校验」「测量基线」「运行一轮」，并通过 SSE 实时查看日志、随时停止；可配置每轮合成数、评测样本数、评测/训练步数上限与训练设备，参数保存在浏览器并受服务端边界钳制。任务复用同一 CLI 与晋升门，全程本地、不调用外部模型或平台 token。端点：`GET /api/evolution`、`POST /api/evolution`、`GET /api/evolution/jobs/<id>`、`POST /api/evolution/jobs/<id>/cancel`、`GET /api/evolution/stream?job=<id>`。
 
 安全默认：回环地址（`127.0.0.1`）默认允许执行；公开部署（`HOST=0.0.0.0`）默认禁用训练执行，需显式设置 `SOJOURNER_EVOLUTION=1` 才开启。完整轮次需要本机 GPU 与 3.4GB 合并权重（GTX 1060 实测约 8 分钟），无 GPU 环境建议使用干跑校验。
+
+## 免费下载与跨设备本地部署（电脑 / 平板 / 手机）
+
+网页端侧栏「⬇ 下载 / 部署」或首页「免费下载 / 本地部署」入口提供完整下载清单（也可直接用 API）：
+
+- `GET /api/downloads`：下载清单、SHA256、文件大小与局域网地址。
+- `GET /downloads/sojourner-0.1.0-source.zip`：完整 MIT 开源包（约 300KB，含源码、训练脚本、网页版、图标、示例数据与全部启动脚本；不含大权重与私人会话记录）。
+- `GET /downloads/start-windows.bat` / `start-macos.sh` / `start-linux.sh` / `start-termux.sh` / `start-ios.sh`：各平台一键启动脚本（默认 `HOST=0.0.0.0`、`PORT=8766`，方便手机/平板连接）。
+- `GET /downloads/fetch-model.py`：纯标准库下载器，从 Hugging Face 拉取 MIT 底座 `DeepSeek-R1-Distill-Qwen-1.5B`（约 3.4GB，支持断点续传）。
+- `GET /downloads/sojourner-1.5b-merged.zip` / `deepseek-r1-distill-qwen-1.5b-base.zip`：仅当本机存在对应权重时列出，按需流式打包（ZIP_STORED，常量内存，无临时 3.4GB 副本）；解压后用 `python -m sojourner.cli serve --local-model <目录>` 启动本地推理。所有下载支持 `HEAD` 与文件 `Range` 断点续传，仅允许白名单文件名。
+
+**手机 / 平板使用方式**：
+1. 电脑运行对应平台启动脚本，终端会打印局域网地址（如 `http://192.168.1.20:8766/`）；
+2. 手机和平板连同一 Wi-Fi 打开该地址，浏览器「添加到主屏幕 / 安装应用」即可像 App 一样全屏使用（PWA manifest 已配置）；
+3. Android 也可在 Termux 解压源码包并运行 `sh start-termux.sh` 本地起服务；iOS 可在 iSH 运行，或用 Safari 连接电脑端。
+4. 在「设置」选择「本地模型」并指向电脑的 `http://<电脑IP>:8765/v1`，即可完全不消耗任何 AI 平台 token、无限次使用；无本地模型时也可使用演示模式或自定义 OpenAI 兼容接口。
+
+**硬件边界（诚实说明）**：1.5B fp16 权重约 3.4GB，手机直接跑完整 PyTorch 推理需要约 4GB 以上内存且不强烈推荐；手机/平板最稳妥的免费无限方案是连接电脑端的本地模型。局域网开放（`HOST=0.0.0.0`）时同网络设备可访问会话数据，请仅在可信 Wi-Fi 下使用；公开部署默认禁用自进化执行。
 
 **后端模式**（设置里可随时切换）：
 - `auto`：优先连接本机 `sojourner launch --port 8765` 的真实本地模型；不可用时退到**明确标注的演示模式**，绝不偷偷调用付费 API；

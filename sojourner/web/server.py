@@ -29,6 +29,8 @@ Endpoints:
     GET  /api/evolution/jobs/<id>
     POST /api/evolution/jobs/<id>/cancel
     GET  /api/evolution/stream?job=<id>   SSE live log stream
+    GET  /api/downloads          free open-source download catalog & LAN info
+    GET  /downloads/<name>       streamed download (source zip, scripts, model weights)
 """
 
 from __future__ import annotations
@@ -46,6 +48,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from . import downloads
 from .evolution_jobs import EvolutionManager
 
 HERE = Path(__file__).resolve().parent
@@ -488,6 +491,8 @@ class WebHandler(BaseHTTPRequestHandler):
     server_version = "SojournerWeb/0.1"
     store: ConversationStore = ConversationStore()
     evolution: EvolutionManager = EvolutionManager()
+    downloads_root: Path = downloads.ROOT
+    downloads_cache: Path | None = None
 
     def log_message(self, fmt: str, *args) -> None:
         print(f"[web] {self.address_string()} - {fmt % args}", flush=True)
@@ -617,6 +622,10 @@ class WebHandler(BaseHTTPRequestHandler):
                 self._err(404, "conversation not found")
             else:
                 self._json(200, {"conversation": conv})
+        elif path == "/api/downloads":
+            self._json(200, downloads.catalog(self.downloads_root, self.downloads_cache))
+        elif path.startswith("/downloads/"):
+            self._download(path[len("/downloads/"):])
         elif path == "/api/evolution":
             self._json(200, self.evolution.status())
         elif path.startswith("/api/evolution/jobs/"):
@@ -656,6 +665,96 @@ class WebHandler(BaseHTTPRequestHandler):
         if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
             ctype += "; charset=utf-8"
         self._send_bytes(200, target.read_bytes(), ctype)
+
+    def _begin_download(self, status: int, size: int, ctype: str, name: str,
+                        accept_ranges: bool = False, content_range: str | None = None) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(size))
+        self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+        self.send_header("Vary", "Origin")
+        if accept_ranges:
+            self.send_header("Accept-Ranges", "bytes")
+        if content_range:
+            self.send_header("Content-Range", content_range)
+        for k, v in self._security_headers().items():
+            self.send_header(k, v)
+        self.end_headers()
+
+    def _parse_range(self, size: int) -> tuple[int, int] | str | None:
+        rng = self.headers.get("Range")
+        if not rng:
+            return None
+        m = re.fullmatch(r"bytes=(\d*)-(\d*)", rng.strip())
+        if not m:
+            return "invalid"
+        start_s, end_s = m.groups()
+        if not start_s and not end_s:
+            return "invalid"
+        if start_s:
+            start = int(start_s)
+            end = int(end_s) if end_s else size - 1
+        else:
+            suffix = int(end_s)
+            if suffix <= 0:
+                return "invalid"
+            start, end = max(0, size - suffix), size - 1
+        if start >= size or start > end:
+            return "invalid"
+        return start, min(end, size - 1)
+
+    def _stream_file(self, path: Path, start: int = 0, length: int | None = None) -> None:
+        if getattr(self, "_head_only", False):
+            return
+        with path.open("rb") as fh:
+            if start:
+                fh.seek(start)
+            remaining = length
+            while True:
+                want = min(65536, remaining) if remaining is not None else 65536
+                chunk = fh.read(want)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                if remaining is not None:
+                    remaining -= len(chunk)
+                    if remaining <= 0:
+                        break
+
+    def _download(self, raw_name: str) -> None:
+        name = urllib.parse.unquote(raw_name)
+        try:
+            ctype, target = downloads.resolve_download(name, self.downloads_root, self.downloads_cache)
+        except (KeyError, FileNotFoundError):
+            self._err(404, "download not found")
+            return
+        try:
+            if isinstance(target, tuple):
+                directory, prefix = target
+                size = downloads.model_zip_size(directory, prefix)
+                self._begin_download(200, size, ctype, name)
+                if not getattr(self, "_head_only", False):
+                    for chunk in downloads.iter_model_zip(directory, prefix):
+                        self.wfile.write(chunk)
+                return
+
+            path = target
+            size = path.stat().st_size
+            rng = self._parse_range(size)
+            if rng == "invalid":
+                self._begin_download(416, 0, ctype, name, accept_ranges=True,
+                                     content_range=f"bytes */{size}")
+                return
+            if rng is None:
+                self._begin_download(200, size, ctype, name, accept_ranges=True)
+                self._stream_file(path)
+            else:
+                start, end = rng
+                self._begin_download(206, end - start + 1, ctype, name, accept_ranges=True,
+                                     content_range=f"bytes {start}-{end}/{size}")
+                self._stream_file(path, start, end - start + 1)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def do_POST(self) -> None:
         if not self._same_origin():
@@ -806,13 +905,17 @@ class WebHandler(BaseHTTPRequestHandler):
 
 def build_server(host: str | None = None, port: int | None = None,
                  store: ConversationStore | None = None,
-                 evolution: EvolutionManager | None = None) -> ThreadingHTTPServer:
+                 evolution: EvolutionManager | None = None,
+                 downloads_root: Path | None = None,
+                 downloads_cache: Path | None = None) -> ThreadingHTTPServer:
     port = int(port if port is not None else os.environ.get("PORT", 8766))
     host = host or os.environ.get("HOST", "0.0.0.0" if os.environ.get("PORT") else "127.0.0.1")
     public_host = host not in ("127.0.0.1", "localhost", "::1")
     evo = evolution or (EvolutionManager(public_host=True) if public_host else WebHandler.evolution)
     handler = type("BoundWebHandler", (WebHandler,),
-                   {"store": store or WebHandler.store, "evolution": evo})
+                   {"store": store or WebHandler.store, "evolution": evo,
+                    "downloads_root": downloads_root or WebHandler.downloads_root,
+                    "downloads_cache": downloads_cache or WebHandler.downloads_cache})
     return ThreadingHTTPServer((host, port), handler)
 
 
