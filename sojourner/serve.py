@@ -194,9 +194,9 @@ class SojournerHandler(BaseHTTPRequestHandler):
 
     def _analysis_pass(self, messages: list[dict]) -> str:
         """Generate visible analysis points with the local model itself."""
-        prompt = ("You are Sojourner, a concise local AI assistant. "
-                  "Analyse the user's question with 3-5 short bullet points "
-                  "before the final answer. Do not write the final answer here.")
+        prompt = ("你是 Sojourner 的分析模块。先用中文写出 3 条简短的推理要点，"
+                  "每行以「· 」开头：分别说明问题在问什么、需要核对哪些信息、如何组织答案。"
+                  "只输出这 3 行要点，不要写最终答案，不要复述自我介绍。")
         try:
             tail = [m for m in messages if m.get("role") != "system"]
             out = self.llm.chat([{"role": "system", "content": prompt}, *tail])
