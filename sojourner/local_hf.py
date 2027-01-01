@@ -68,16 +68,19 @@ class LocalHFLLM(ChatModel):
         self.eos_ids = [self.tokenizer.convert_tokens_to_ids(EOS), self.tokenizer.eos_token_id]
         self.pad_id = self.tokenizer.pad_token_id or self.eos_ids[-1]
 
-    def _generate(self, encoded: dict, sampling: bool) -> str:
+    def _generate(self, encoded: dict, sampling: bool,
+                  anti_repeat: bool = True) -> str:
         kwargs: dict = {
             "max_new_tokens": self.max_new_tokens,
             "do_sample": sampling,
             "eos_token_id": self.eos_ids,
             "pad_token_id": self.pad_id,
-            # small fine-tuned models loop without these; 1.15/6 keeps tool
-            # call JSON intact while breaking "复读机" repetition
-            "repetition_penalty": self.repetition_penalty,
-            "no_repeat_ngram_size": self.no_repeat_ngram_size,
+            # small fine-tuned models loop without these; keeps "复读机" chat
+            # repetition in check. Disabled for tool-call generation: the
+            # native format must repeat the same <｜tool▁…｜> markers across
+            # steps, and both knobs mangle that structured output.
+            "repetition_penalty": self.repetition_penalty if anti_repeat else 1.0,
+            "no_repeat_ngram_size": self.no_repeat_ngram_size if anti_repeat else 0,
         }
         if sampling:
             kwargs["temperature"] = self.temperature
@@ -91,15 +94,20 @@ class LocalHFLLM(ChatModel):
              temperature: float = 0.2) -> LLMResponse:
         prompt = render_transcript(messages, add_generation_prompt=True)
         encoded = self.tokenizer(prompt, return_tensors="pt").to(self.net.device)
+        # structured generation repeats template markers every step — never
+        # anti-repeat it; the tuning is for plain chat only
+        anti_repeat = tools is None
         if self.samples <= 1:
-            content, calls = parse_assistant_text(self._generate(encoded, sampling=False))
+            content, calls = parse_assistant_text(self._generate(encoded, sampling=False,
+                                                                 anti_repeat=anti_repeat))
             return LLMResponse(content=content, tool_calls=calls)
 
         responses: list[LLMResponse] = []
         for attempt in range(self.samples):
             if self.seed is not None:
                 self.torch.manual_seed(self.seed + attempt)
-            content, calls = parse_assistant_text(self._generate(encoded, sampling=True))
+            content, calls = parse_assistant_text(self._generate(encoded, sampling=True,
+                                                                 anti_repeat=anti_repeat))
             response = LLMResponse(content=content, tool_calls=calls)
             responses.append(response)
             if calls:  # first candidate with a valid tool call is good enough
