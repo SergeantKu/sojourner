@@ -37,7 +37,8 @@ class Agent:
     def __init__(self, llm: ChatModel, workspace: str | Path, policy: Policy | None = None,
                  max_steps: int = 12, trace_dir: str | Path | None = None,
                  approve: Callable[[str], bool] | None = None,
-                 max_context_chars: int = 60_000):
+                 max_context_chars: int = 60_000,
+                 on_event: Callable[[dict], None] | None = None):
         self.llm = llm
         self.workspace = Path(workspace).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
@@ -46,6 +47,15 @@ class Agent:
         self.trace_dir = Path(trace_dir) if trace_dir else self.workspace / ".sojourner" / "traces"
         self.approve = approve
         self.max_context_chars = max_context_chars
+        self.on_event = on_event
+
+    def _emit(self, event: dict) -> None:
+        if self.on_event is None:
+            return
+        try:
+            self.on_event(event)
+        except Exception:
+            pass  # display callbacks must never break a run
 
     def run(self, task: str, run_id: str | None = None) -> RunResult:
         run_id = run_id or new_run_id()
@@ -89,6 +99,10 @@ class Agent:
                 "tool_calls": [{"name": c.name, "arguments": c.arguments} for c in response.tool_calls],
                 "usage": response.usage,
             })
+            self._emit({
+                "type": "step", "step": step, "content": response.content or "",
+                "tool_calls": [{"name": c.name, "arguments": c.arguments} for c in response.tool_calls],
+            })
 
             if not response.tool_calls:
                 final = response.content.strip() or "(model returned an empty reply)"
@@ -103,6 +117,8 @@ class Agent:
                                      "name": "finish", "content": result_text})
                     recorder.record({"type": "tool_result", "step": step, "name": "finish",
                                      "ok": True, "output": finish_summary})
+                    self._emit({"type": "tool_result", "step": step, "name": "finish",
+                                "ok": True, "output": finish_summary})
                     continue
                 result = execute(call.name, call.arguments, ctx)
                 messages.append({"role": "tool", "tool_call_id": call.id,
@@ -110,6 +126,8 @@ class Agent:
                 recorder.record({"type": "tool_result", "step": step, "name": call.name,
                                  "arguments": call.arguments, "ok": result.ok,
                                  "output": result.output[:2000]})
+                self._emit({"type": "tool_result", "step": step, "name": call.name,
+                            "ok": result.ok, "output": result.output[:400]})
 
             if finish_summary is not None:
                 final = finish_summary

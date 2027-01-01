@@ -26,6 +26,12 @@ class LocalHFLLM(ChatModel):
         self.net = AutoModelForCausalLM.from_pretrained(
             self.model, torch_dtype=getattr(torch, dtype), device_map={"": 0})
         self.net.eval()
+        # Greedy decoding only: drop sampling params so generate() does not warn on every call.
+        generation = self.net.generation_config
+        generation.do_sample = False
+        for field in ("temperature", "top_p", "top_k"):
+            if hasattr(generation, field):
+                setattr(generation, field, None)
         self.eos_ids = [self.tokenizer.convert_tokens_to_ids(EOS), self.tokenizer.eos_token_id]
         self.pad_id = self.tokenizer.pad_token_id or self.eos_ids[-1]
 

@@ -8,6 +8,7 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -25,6 +26,23 @@ def _interactive_approval(prompt: str) -> bool:
     return answer in ("y", "yes")
 
 
+def _event_printer(event: dict) -> None:
+    """Compact live progress: one line per step, one line per tool result."""
+    if event["type"] == "step":
+        calls = event.get("tool_calls") or []
+        if calls:
+            text = ", ".join(
+                f"{c['name']}({json.dumps(c['arguments'], ensure_ascii=False)[:140]})"
+                for c in calls)
+        else:
+            text = "(answer without tools)"
+        print(f"[step {event['step']}] {text}", flush=True)
+    elif event["type"] == "tool_result":
+        status = "ok" if event.get("ok") else "FAILED"
+        output = str(event.get("output", "")).replace("\n", " | ")[:160]
+        print(f"          -> {event['name']} [{status}] {output}", flush=True)
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     workspace = Path(args.workspace).resolve()
     if args.local_model:
@@ -36,7 +54,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print(f"mode=api model={llm.model}  endpoint={llm.base_url}")
     approve = _interactive_approval if args.mode != "readonly" else None
     agent = Agent(llm, workspace, policy=Policy(workspace, args.mode),
-                  max_steps=args.max_steps, trace_dir=args.trace_dir, approve=approve)
+                  max_steps=args.max_steps, trace_dir=args.trace_dir, approve=approve,
+                  on_event=None if args.quiet else _event_printer)
     print(f"workspace={workspace}  mode={args.mode}")
     result = agent.run(args.task)
     print(f"\n--- result (steps={result.steps}, success={result.success}) ---")
@@ -70,6 +89,7 @@ def build_parser() -> argparse.ArgumentParser:
                      help="path to a merged local Sojourner checkpoint (fp16, CUDA)")
     run.add_argument("--max-new-tokens", type=int, default=256, help="generation cap for --local-model")
     run.add_argument("--max-steps", type=int, default=12)
+    run.add_argument("--quiet", action="store_true", help="do not print per-step progress lines")
     run.add_argument("--trace-dir", default=None, help="where to write trace jsonl (default: <ws>/.sojourner/traces)")
     run.set_defaults(func=_cmd_run)
 

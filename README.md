@@ -9,14 +9,14 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 
 | 项目状态 | |
 | --- | --- |
-| 离线单测 | 18 项，全部通过（无需 API / GPU） |
+| 离线单测 | 29 项，全部通过（无需 API / GPU） |
 | 许可证 | MIT（代码、SFT 数据、适配器权重） |
 | 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，72 步 / 15.1 分钟 |
 | 模型卡 | [MODEL_CARD.md](MODEL_CARD.md) |
 
 ## 特性
 
-- **纯标准库 Agent 核心**：工具注册表、分层权限门、步数预算、上下文压缩、JSONL 轨迹记录。
+- **纯标准库 Agent 核心**：工具注册表、分层权限门、步数预算、上下文压缩、JSONL 轨迹记录、实时步骤输出。
 - **多种后端**：任意 OpenAI 兼容端点（DeepSeek API、vLLM、Ollama……）或本地 fp16 Hugging Face 模型。
 - **真实的 SFT 流水线**：运行轨迹 → `{"messages": [...]}` 数据集 → LoRA/QLoRA 训练 → 合并权重。
 - **DeepSeek 原生工具协议**：`native_format.py` 统一训练渲染与本地推理解析，绕开原版聊天模板的缺陷。
@@ -64,6 +64,7 @@ sojourner run "Create hello.py that prints 'hello from Sojourner' and run it." \
 ```
 
 模式说明：`readonly` 只读；`ask` 写文件与非常规 shell 命令逐条询问；`auto` 自动批准工作区内写操作和通过 denylist 的 shell。
+运行时终端会逐步打印每一步的工具调用与返回，`--quiet` 可关闭。
 
 > 权限层是策略层而非安全沙箱，真正的隔离需要容器或虚拟机。`auto` 模式会放行 denylist 之外的任意 shell 命令，请只在自己信任的工作区使用。
 
@@ -85,9 +86,9 @@ sojourner/
 │   ├── make_seed_sft.py  #   生成手写 SFT 数据（自产，无外部语料）
 │   └── sft.jsonl         #   28 条 Sojourner 工具调用对话
 ├── train/
-│   ├── train_lora.py     # LoRA / QLoRA SFT 训练脚本（支持 --merge / --val-ratio / --assistant-only）
-│   └── eval_agent.py     # 用 seed 任务跑端到端评测
-├── tests/                # 18 项离线单测（脚本化假模型，无需 API / GPU）
+│   ├── train_lora.py     # LoRA / QLoRA SFT 训练脚本（支持 --merge / --val-ratio / --assistant-only / 早停）
+│   └── eval_agent.py     # 种子任务端到端评测（产物/命令检查，支持 --local-model）
+├── tests/                # 29 项离线单测（脚本化假模型，无需 API / GPU）
 ├── MODEL_CARD.md         # Sojourner-1.5B 模型卡
 ├── CONTRIBUTING.md       # 贡献指南
 ├── pyproject.toml        # 可安装包定义（core 零依赖，train 为可选依赖组）
@@ -156,6 +157,7 @@ python train/train_lora.py \
 - 最优 checkpoint 选择：启用验证集时，`TrainerCallback` 会在每轮评估后把 `eval_loss` 最低的适配器保存到
   `<output>/best`（根目录始终保留末轮适配器）；`--merge` 优先合并 `best` 适配器；训练摘要写入
   `<output>/training_summary.json`（步数、train_loss、best_eval_loss、best_epoch、耗时等）。
+- `--early-stop-patience N`：连续 N 轮 `eval_loss` 未改善时提前停止（默认 0 = 关闭）。
 
 > 训练要点：DeepSeek-R1 自带的 chat template 只在助手消息 `content=None` 时才渲染 `tool_calls`，
 > 且多轮工具输出会被插到同一轮的多条调用之间。因此 `train_lora.py` 改用
@@ -188,6 +190,10 @@ PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:64 python -u train/train_lora.py \
 - 本地 Agent 端到端（`--local-model`，`mode=auto`，单次约 30 秒）：
   - `Create hello.py that prints 'hello from Sojourner' and run it.` → 3 步成功：`write_file → run_shell`（返回 `hello from Sojourner`）`→ finish`
   - 未见的 `Create notes.txt containing the line alpha, then print its contents.` → 3 步成功写出 `notes.txt`（`write_file` 调用了两次后 `finish`，参数正确，但没有执行打印校验）
+- 种子任务评测（`python train/eval_agent.py --local-model checkpoints/sojourner-lora-merged --limit 3 --max-steps 8`）：
+  **产物校验通过 0/3，循环完成 3/3**。评测要求「循环以 finish 结束」且「文件存在 + 命令退出码/关键字」全部通过才算通过：
+  `mathops` 空回复、`word_count` 缺 `count_words.py`、`todo_cli` 缺 `todos.py` 均被判 FAIL。
+  这如实反映了 28 条数据训练出的小模型还远不具备独立完成开发任务的能力。
 
 ## 已知局限
 

@@ -45,6 +45,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--val-ratio", type=float, default=0.0,
                    help="held-out validation fraction (e.g. 0.15); eval loss is reported each epoch")
+    p.add_argument("--early-stop-patience", type=int, default=0,
+                   help="stop when eval_loss has not improved for N consecutive epochs (0 = off)")
     p.add_argument("--max-samples", type=int, default=0, help="0 = use all")
     p.add_argument("--max-steps", type=int, default=-1, help="optimizer steps cap; -1 = use --epochs")
     p.add_argument("--qlora", action="store_true", help="load the base in 4-bit NF4 (needs bitsandbytes + CUDA)")
@@ -262,13 +264,15 @@ def main() -> int:
         class BestAdapterSaver(TrainerCallback):
             """Save the adapter whenever eval_loss improves (no checkpoint rotation/deletion)."""
 
-            def __init__(self, model_ref, tokenizer_ref, target_dir):
+            def __init__(self, model_ref, tokenizer_ref, target_dir, patience: int = 0):
                 super().__init__()
                 self.model = model_ref
                 self.tokenizer = tokenizer_ref
                 self.target_dir = Path(target_dir)
                 self.best_loss: float | None = None
                 self.best_epoch: float | None = None
+                self.patience = patience
+                self.stale_evals = 0
 
             def on_evaluate(self, args_, state, control, metrics=None, **kwargs):
                 loss = (metrics or {}).get("eval_loss")
@@ -277,12 +281,19 @@ def main() -> int:
                 if self.best_loss is None or loss < self.best_loss:
                     self.best_loss = float(loss)
                     self.best_epoch = float(state.epoch) if state.epoch is not None else None
+                    self.stale_evals = 0
                     self.target_dir.mkdir(parents=True, exist_ok=True)
                     self.model.save_pretrained(str(self.target_dir))
                     self.tokenizer.save_pretrained(str(self.target_dir))
                     print(f"new best eval_loss {loss:.4f} at epoch {state.epoch} -> {self.target_dir}")
+                elif self.patience > 0:
+                    self.stale_evals += 1
+                    if self.stale_evals >= self.patience:
+                        print(f"early stopping: eval_loss did not improve for {self.stale_evals} "
+                              f"epoch(s); best was {self.best_loss:.4f} at epoch {self.best_epoch}")
+                        control.should_training_stop = True
 
-        saver = BestAdapterSaver(model, tokenizer, best_dir)
+        saver = BestAdapterSaver(model, tokenizer, best_dir, patience=args.early_stop_patience)
 
     started = time.time()
     trainer = Trainer(model=model, args=training_args, train_dataset=dataset,
@@ -307,6 +318,7 @@ def main() -> int:
         "seed": args.seed,
         "assistant_only": bool(masking),
         "val_ratio": args.val_ratio,
+        "early_stop_patience": args.early_stop_patience,
         "train_examples": len(dataset),
         "val_examples": len(eval_dataset) if eval_dataset else 0,
         "train_loss": round(sum(train_losses) / len(train_losses), 4) if train_losses else None,

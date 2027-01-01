@@ -152,6 +152,37 @@ class AgentTests(unittest.TestCase):
         self.assertIn('"ok": true', tools[1]["content"])
         self.assertEqual((self.ws / "dup.txt").read_text(encoding="utf-8"), "b\nb\n")
 
+    def test_event_hook_receives_steps_and_results(self):
+        events = []
+        llm = ScriptedLLM([
+            LLMResponse(tool_calls=[call("write_file", path="c.txt", content="hi")]),
+            LLMResponse(tool_calls=[call("finish", cid="c2", summary="done")]),
+        ])
+        agent = Agent(llm, self.ws, policy=Policy(self.ws, "auto"), trace_dir=self.traces,
+                      on_event=events.append)
+        result = agent.run("write c.txt")
+        self.assertTrue(result.success)
+        self.assertEqual([e["type"] for e in events], ["step", "tool_result", "step", "tool_result"])
+        self.assertEqual(events[0]["step"], 1)
+        self.assertEqual(events[0]["tool_calls"][0]["name"], "write_file")
+        self.assertTrue(events[1]["ok"])
+        self.assertEqual(events[1]["name"], "write_file")
+        self.assertEqual(events[3]["name"], "finish")
+        self.assertEqual(events[3]["output"], "done")
+
+    def test_broken_event_hook_does_not_break_the_run(self):
+        def boom(_event):
+            raise RuntimeError("display broke")
+
+        llm = ScriptedLLM([
+            LLMResponse(tool_calls=[call("write_file", path="d.txt", content="hi")]),
+            LLMResponse(tool_calls=[call("finish", cid="c2", summary="done")]),
+        ])
+        agent = Agent(llm, self.ws, policy=Policy(self.ws, "auto"), trace_dir=self.traces, on_event=boom)
+        result = agent.run("write d.txt")
+        self.assertTrue(result.success)
+        self.assertTrue((self.ws / "d.txt").is_file())
+
     def test_compaction_replaces_old_tool_outputs(self):
         long_text = "x" * 5000
         (self.ws / "big.txt").write_text(long_text, encoding="utf-8")
