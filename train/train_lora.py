@@ -16,9 +16,11 @@ Example (single 6–16 GB GPU):
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import random
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -131,7 +133,7 @@ def main() -> int:
         from datasets import load_dataset
         from peft import LoraConfig, get_peft_model
         from transformers import (AutoModelForCausalLM, AutoTokenizer, Trainer,
-                                  TrainingArguments, default_data_collator)
+                                  TrainerCallback, TrainingArguments)
     except ImportError as exc:
         print("Missing training dependency:", exc)
         print("Install on a CUDA machine:  pip install -r requirements.txt")
@@ -254,20 +256,96 @@ def main() -> int:
         dataloader_pin_memory=False,
     )
 
+    best_dir = output / "best"
+    saver = None
+    if eval_dataset is not None:
+        class BestAdapterSaver(TrainerCallback):
+            """Save the adapter whenever eval_loss improves (no checkpoint rotation/deletion)."""
+
+            def __init__(self, model_ref, tokenizer_ref, target_dir):
+                super().__init__()
+                self.model = model_ref
+                self.tokenizer = tokenizer_ref
+                self.target_dir = Path(target_dir)
+                self.best_loss: float | None = None
+                self.best_epoch: float | None = None
+
+            def on_evaluate(self, args_, state, control, metrics=None, **kwargs):
+                loss = (metrics or {}).get("eval_loss")
+                if loss is None:
+                    return
+                if self.best_loss is None or loss < self.best_loss:
+                    self.best_loss = float(loss)
+                    self.best_epoch = float(state.epoch) if state.epoch is not None else None
+                    self.target_dir.mkdir(parents=True, exist_ok=True)
+                    self.model.save_pretrained(str(self.target_dir))
+                    self.tokenizer.save_pretrained(str(self.target_dir))
+                    print(f"new best eval_loss {loss:.4f} at epoch {state.epoch} -> {self.target_dir}")
+
+        saver = BestAdapterSaver(model, tokenizer, best_dir)
+
+    started = time.time()
     trainer = Trainer(model=model, args=training_args, train_dataset=dataset,
-                      eval_dataset=eval_dataset, data_collator=collate)
+                      eval_dataset=eval_dataset, data_collator=collate,
+                      callbacks=[saver] if saver else None)
     trainer.train()
+    runtime = time.time() - started
+
+    train_losses = [entry["loss"] for entry in trainer.state.log_history if "loss" in entry]
+    best_adapter = str(best_dir) if saver and saver.best_loss is not None else str(output)
+    merged_dir = output.with_name(output.name + "-merged")
+    summary = {
+        "base": args.base,
+        "epochs": args.epochs,
+        "steps": trainer.state.global_step,
+        "lr": args.lr,
+        "lora_r": args.lora_r,
+        "lora_alpha": args.lora_alpha,
+        "max_len": args.max_len,
+        "batch_size": args.batch_size,
+        "grad_accum": args.grad_accum,
+        "seed": args.seed,
+        "assistant_only": bool(masking),
+        "val_ratio": args.val_ratio,
+        "train_examples": len(dataset),
+        "val_examples": len(eval_dataset) if eval_dataset else 0,
+        "train_loss": round(sum(train_losses) / len(train_losses), 4) if train_losses else None,
+        "best_eval_loss": round(saver.best_loss, 4) if saver and saver.best_loss is not None else None,
+        "best_epoch": saver.best_epoch if saver else None,
+        "runtime_seconds": round(runtime, 1),
+        "last_adapter": str(output),
+        "best_adapter": best_adapter,
+        "merged_model": str(merged_dir) if args.merge else None,
+    }
+
+    # Last-epoch adapter is always kept at the output root.
     model.save_pretrained(str(output))
     tokenizer.save_pretrained(str(output))
-    print(f"adapter saved to {output}")
+    print(f"last adapter saved to {output}")
+    summary_path = output / "training_summary.json"
+    summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"training summary: {summary_path}")
 
     if args.merge:
-        merged_dir = output.with_name(output.name + "-merged")
+        # Merge the best adapter when a validation set exists, otherwise the last-epoch adapter.
         merged_dir.mkdir(parents=True, exist_ok=True)
-        merged = model.merge_and_unload()
+        source = Path(best_adapter)
+        del trainer, model
+        gc.collect()
+        if use_cuda:
+            torch.cuda.empty_cache()
+        merge_kwargs: dict = {"trust_remote_code": True, "torch_dtype": dtype}
+        if use_cuda:
+            merge_kwargs["device_map"] = "auto"
+        base = AutoModelForCausalLM.from_pretrained(args.base, **merge_kwargs)
+        from peft import PeftModel
+        merged = PeftModel.from_pretrained(base, str(source)).merge_and_unload()
         merged.save_pretrained(str(merged_dir))
         tokenizer.save_pretrained(str(merged_dir))
-        print(f"merged model saved to {merged_dir}")
+        del merged, base
+        if use_cuda:
+            torch.cuda.empty_cache()
+        print(f"merged model saved to {merged_dir} (adapter source: {source})")
     return 0
 
 

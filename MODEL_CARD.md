@@ -11,17 +11,18 @@ speak the **Sojourner tool-call protocol**: it emits DeepSeek-native tool calls 
 - Adapter: LoRA, r=16, alpha=32, dropout=0.05, on q/k/v/o/gate/up/down projections
 - Trainable parameters: 18,464,768 / 1,795,552,768 (1.03%)
 - Precision: fp16 (trained on an NVIDIA GTX 1060 6GB, Pascal sm_61)
-- Runtime: 72 optimizer steps, 906.4 s (~15.1 min), 6 epochs on 28 examples (24 train / 4 validation)
+- Runtime: 72 optimizer steps, 686.3 s (~11.4 min), 6 epochs on 28 examples (24 train / 4 validation)
 - Loss: assistant-only (prompt and tool-result tokens masked with -100)
-- Train loss: 0.624 average; validation loss by epoch: 0.887 → 0.503 → 0.450 → 0.443 → 0.451 → 0.454
-  (best at epoch 4; the released weights are from epoch 6)
+- Train loss: 0.625 average; validation loss by epoch: 0.888 → 0.503 → 0.448 → 0.437 → 0.445 → 0.448
+- Checkpoint selection: the merged model is built from the best adapter (epoch 4, eval_loss 0.4372);
+  the last-epoch adapter is kept at `checkpoints/sojourner-lora/` and the best one at `best/`
 
 Artifacts (not stored in the git repo; publish separately, e.g. on Hugging Face Hub):
 
 | Artifact | Size | Notes |
 | --- | --- | --- |
-| `checkpoints/sojourner-lora/` | ~82 MB | adapter weights + tokenizer config |
-| `checkpoints/sojourner-lora-merged/` | ~3.4 GB | adapter merged into the base model (fp16) |
+| `checkpoints/sojourner-lora/` | ~163 MB | last-epoch adapter (root, ~82 MB) + best adapter (`best/`, ~82 MB) + `training_summary.json` |
+| `checkpoints/sojourner-lora-merged/` | ~3.4 GB | best adapter merged into the base model (fp16) |
 
 ## Training data
 

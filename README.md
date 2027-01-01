@@ -146,12 +146,16 @@ python train/train_lora.py \
     --val-ratio 0.15 --assistant-only --merge
 ```
 
-产物：`checkpoints/sojourner-lora`（适配器，约 82MB）与 `checkpoints/sojourner-lora-merged`
-（合并后的 fp16 权重，约 3.4GB，即 Sojourner 模型）。也可以先单独训练、再自行用 PEFT 合并（见 `MODEL_CARD.md`）。
+产物：`checkpoints/sojourner-lora`（末轮适配器 + `best/` 最优适配器，合计约 163MB）与
+`checkpoints/sojourner-lora-merged`（由 best 适配器合并出的 fp16 权重，约 3.4GB，即 Sojourner 模型）。
+也可以先单独训练、再自行用 PEFT 合并（见 `MODEL_CARD.md`）。
 
 - `--assistant-only`：只在 assistant 输出（文本 + 工具调用）上计算损失，提示词与工具结果 token 的 label 置 `-100`。
   依赖 `native_format.render_segments` 的分段渲染，仅支持 DeepSeek 原生格式的 tokenizer；可训练 token 占比 14%–48%（中位 42%）。
 - `--val-ratio 0.15`：按 `--seed` 确定性切出验证集，每轮结束打印 `eval_loss`。
+- 最优 checkpoint 选择：启用验证集时，`TrainerCallback` 会在每轮评估后把 `eval_loss` 最低的适配器保存到
+  `<output>/best`（根目录始终保留末轮适配器）；`--merge` 优先合并 `best` 适配器；训练摘要写入
+  `<output>/training_summary.json`（步数、train_loss、best_eval_loss、best_epoch、耗时等）。
 
 > 训练要点：DeepSeek-R1 自带的 chat template 只在助手消息 `content=None` 时才渲染 `tool_calls`，
 > 且多轮工具输出会被插到同一轮的多条调用之间。因此 `train_lora.py` 改用
@@ -177,8 +181,9 @@ PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:64 python -u train/train_lora.py \
 ```
 
 - 数据：28 条样本按 seed 42 切成 24 训练 / 4 验证；可训练参数 18,464,768 / 1,795,552,768（1.03%）
-- **72 步、906.4 秒（约 15.1 分钟）**；train_loss 0.624
-- eval_loss 逐轮：0.887 → 0.503 → 0.450 → 0.443 → 0.451 → 0.454（第 4 轮最佳，后两轮略过拟合）
+- **72 步、686.3 秒（约 11.4 分钟）**；train_loss 0.625
+- eval_loss 逐轮：0.888 → 0.503 → 0.448 → **0.437（第 4 轮最佳）** → 0.445 → 0.448
+- `--merge` 合并的是第 4 轮最优适配器（`checkpoints/sojourner-lora/best`），根目录保留末轮适配器；摘要见 `training_summary.json`
 - 显存峰值约 6.0GB（贴近 6GB 上限，WDDM 有少量溢出）
 - 本地 Agent 端到端（`--local-model`，`mode=auto`，单次约 30 秒）：
   - `Create hello.py that prints 'hello from Sojourner' and run it.` → 3 步成功：`write_file → run_shell`（返回 `hello from Sojourner`）`→ finish`
@@ -188,7 +193,8 @@ PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:64 python -u train/train_lora.py \
 
 - 28 条样本只能让模型记住工具调用协议与一批模板化任务，**泛化很弱，不是通用编程模型**；
   要得到真正可用的 Sojourner，需要按上文采集几十到几百条真实轨迹、扩大 held-out 验证集并配合 `--assistant-only` 训练。
-- 验证集只有 4 条，eval_loss 在第 4 轮后略有回升；当前发布权重取第 6 轮，尚未做按验证集选最优 checkpoint 的早停。
+- 验证集只有 4 条，eval_loss 仍在第 4 轮后略有回升；已按 `eval_loss` 自动保留并合并第 4 轮最优适配器，
+  但验证集规模太小，最优轮次的选择本身也很不稳定。
 - `--assistant-only` 仅支持 DeepSeek 原生格式的 tokenizer；训练脚本要求在 transformers < 5 上运行。
 - 本地推理为贪心解码、fp16、单卡加载，6GB 显存下 `1.5B` 可用；更大的底座请用 `--qlora` 并准备更大显存。
 
