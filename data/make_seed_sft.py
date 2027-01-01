@@ -607,6 +607,157 @@ e.finish("Created input.txt and upper.py; output.txt now contains 'HELLO WORLD'.
 EXAMPLES.append(e)
 
 
+# 41. palindrome + TestCase asserts ---------------------------------------------------------
+e = Ex("Create palindrome.py with is_palindrome(text) that ignores case and non-alphanumeric characters, plus test_palindrome.py using unittest assertTrue/assertFalse. Run python -m unittest test_palindrome and finish.")
+e.say("", ("write_file", {"path": "palindrome.py", "content":
+    "def is_palindrome(text):\n"
+    "    cleaned = ''.join(ch for ch in text.lower() if ch.isalnum())\n"
+    "    return cleaned == cleaned[::-1]\n"}))
+e.result("wrote 117 chars to palindrome.py")
+e.say("", ("write_file", {"path": "test_palindrome.py", "content":
+    "import unittest\n\n"
+    "from palindrome import is_palindrome\n\n\n"
+    "class PalindromeTest(unittest.TestCase):\n"
+    "    def test_true(self):\n"
+    "        self.assertTrue(is_palindrome('Never odd or even'))\n\n"
+    "    def test_false(self):\n"
+    "        self.assertFalse(is_palindrome('python'))\n\n\n"
+    "if __name__ == '__main__':\n"
+    "    unittest.main()\n"}))
+e.result("wrote 310 chars to test_palindrome.py")
+e.say("", ("run_shell", {"command": "python -m unittest test_palindrome"}))
+e.result("[exit code 0]\n..\nRan 2 tests in 0.001s\n\nOK")
+e.finish("Created palindrome.py and test_palindrome.py; 2 tests pass.")
+EXAMPLES.append(e)
+
+# 42. factorial + assertEqual / assertRaises ---------------------------------------------------
+e = Ex("Create factorial.py with factorial(n) that raises ValueError for negative n, plus test_factorial.py using unittest with assertEqual and assertRaises. Run the tests.")
+e.say("", ("write_file", {"path": "factorial.py", "content":
+    "def factorial(n):\n"
+    "    if n < 0:\n"
+    "        raise ValueError('negative')\n"
+    "    result = 1\n"
+    "    for value in range(2, n + 1):\n"
+    "        result *= value\n"
+    "    return result\n"}))
+e.result("wrote 152 chars to factorial.py")
+e.say("", ("write_file", {"path": "test_factorial.py", "content":
+    "import unittest\n\n"
+    "from factorial import factorial\n\n\n"
+    "class FactorialTest(unittest.TestCase):\n"
+    "    def test_values(self):\n"
+    "        self.assertEqual(factorial(0), 1)\n"
+    "        self.assertEqual(factorial(5), 120)\n\n"
+    "    def test_negative(self):\n"
+    "        with self.assertRaises(ValueError):\n"
+    "            factorial(-1)\n\n\n"
+    "if __name__ == '__main__':\n"
+    "    unittest.main()\n"}))
+e.result("wrote 310 chars to test_factorial.py")
+e.say("", ("run_shell", {"command": "python -m unittest test_factorial"}))
+e.result("[exit code 0]\n..\nRan 2 tests in 0.001s\n\nOK")
+e.finish("Created factorial.py and test_factorial.py; 2 tests pass.")
+EXAMPLES.append(e)
+
+# 43. line_count script + data file -----------------------------------------------------------
+e = Ex("Create input.txt with three non-empty lines and one empty line, plus line_count.py that prints the number of non-empty lines in argv[1]. Run it on input.txt.")
+e.say("", ("write_file", {"path": "input.txt", "content": "alpha\n\nbeta\ngamma\n"}))
+e.result("wrote 18 chars to input.txt")
+e.say("", ("write_file", {"path": "line_count.py", "content":
+    "import sys\n\n"
+    "with open(sys.argv[1], encoding='utf-8') as handle:\n"
+    "    lines = handle.read().splitlines()\n\n"
+    "print(sum(1 for line in lines if line.strip()))\n"}))
+e.result("wrote 128 chars to line_count.py")
+e.say("", ("run_shell", {"command": "python line_count.py input.txt"}))
+e.result("[exit code 0]\n3")
+e.finish("Created input.txt and line_count.py; running it printed 3.")
+EXAMPLES.append(e)
+
+# 44. filter script + input + output check -------------------------------------------------------
+e = Ex("Create input.txt with three fruit lines and filter.py that writes lines containing argv[2] from argv[1] into filtered.txt; run it with apple and show filtered.txt.")
+e.say("", ("write_file", {"path": "input.txt", "content": "apple pie\nbanana bread\napple juice\n"}))
+e.result("wrote 39 chars to input.txt")
+e.say("", ("write_file", {"path": "filter.py", "content":
+    "import sys\n"
+    "with open(sys.argv[1], encoding='utf-8') as handle:\n"
+    "    lines = handle.read().splitlines()\n"
+    "kept = [line for line in lines if sys.argv[2] in line]\n"
+    "with open('filtered.txt', 'w', encoding='utf-8') as out:\n"
+    "    out.write('\\n'.join(kept) + '\\n')\n"
+    "print(len(kept))\n"}))
+e.result("wrote 226 chars to filter.py")
+e.say("", ("run_shell", {"command": "python filter.py input.txt apple"}))
+e.result("[exit code 0]\n2")
+e.say("", ("read_file", {"path": "filtered.txt"}))
+e.result("    1| apple pie\n    2| apple juice")
+e.finish("Created input.txt and filter.py; running it kept 2 lines and filtered.txt lists both apple lines.")
+EXAMPLES.append(e)
+
+# 45. fix a test class that does not subclass TestCase ----------------------------------------------
+e = Ex("python -m unittest test_shapes runs 0 tests because the class is not a unittest.TestCase. Fix test_shapes.py and rerun the tests.")
+e.say("", ("run_shell", {"command": "python -m unittest test_shapes"}))
+e.result("[exit code 5]\nNO TESTS RAN", ok=False)
+e.say("", ("read_file", {"path": "test_shapes.py"}))
+e.result("    1| import unittest\n    2|\n    3| from shapes import area\n    4|\n    5|\n    6| class ShapesTest:\n    7|     def test_area(self):\n    8|         self.assertEqual(area(2, 3), 6)")
+e.say("The class must inherit from unittest.TestCase.",
+      ("edit_file", {"path": "test_shapes.py", "old": "class ShapesTest:", "new": "class ShapesTest(unittest.TestCase):"}))
+e.result("replaced 1 occurrence(s) in test_shapes.py")
+e.say("", ("run_shell", {"command": "python -m unittest test_shapes"}))
+e.result("[exit code 0]\n.\nRan 1 test in 0.001s\n\nOK")
+e.finish("Made ShapesTest inherit unittest.TestCase; 1 test now runs and passes.")
+EXAMPLES.append(e)
+
+# 46. fix a failing assertion -------------------------------------------------------------------------
+e = Ex("python -m unittest test_discount fails. Find the bug in discount.py, fix it and rerun the tests.")
+e.say("", ("run_shell", {"command": "python -m unittest test_discount"}))
+e.result("[exit code 1]\nFAIL: test_discount\nAssertionError: 80.0 != 90.0", ok=False)
+e.say("", ("read_file", {"path": "discount.py"}))
+e.result("    1| def apply_discount(price, percent):\n    2|     return price - percent * 2")
+e.say("The discount is subtracted wrong: it should be price * percent / 100.",
+      ("edit_file", {"path": "discount.py", "old": "return price - percent * 2", "new": "return price - price * percent / 100"}))
+e.result("replaced 1 occurrence(s) in discount.py")
+e.say("", ("run_shell", {"command": "python -m unittest test_discount"}))
+e.result("[exit code 0]\n.\nRan 1 test in 0.001s\n\nOK")
+e.finish("Fixed apply_discount to subtract price * percent / 100; the test passes.")
+EXAMPLES.append(e)
+
+# 47. greeting + TestCase assertEqual ---------------------------------------------------------------------
+e = Ex("Create greeting.py with greet(name) returning 'Hello, <name>!' and test_greeting.py using unittest assertEqual. Run the tests.")
+e.say("", ("write_file", {"path": "greeting.py", "content":
+    "def greet(name):\n"
+    "    return f'Hello, {name}!'\n"}))
+e.result("wrote 47 chars to greeting.py")
+e.say("", ("write_file", {"path": "test_greeting.py", "content":
+    "import unittest\n\n"
+    "from greeting import greet\n\n\n"
+    "class GreetingTest(unittest.TestCase):\n"
+    "    def test_greet(self):\n"
+    "        self.assertEqual(greet('Ada'), 'Hello, Ada!')\n\n\n"
+    "if __name__ == '__main__':\n"
+    "    unittest.main()\n"}))
+e.result("wrote 237 chars to test_greeting.py")
+e.say("", ("run_shell", {"command": "python -m unittest test_greeting"}))
+e.result("[exit code 0]\n.\nRan 1 test in 0.001s\n\nOK")
+e.finish("Created greeting.py and test_greeting.py; the test passes.")
+EXAMPLES.append(e)
+
+# 48. average script + numbers file ------------------------------------------------------------------------
+e = Ex("Create nums.txt with '1 2 3 4' and average.py that prints the mean of space-separated numbers in argv[1]; run it on nums.txt.")
+e.say("", ("write_file", {"path": "nums.txt", "content": "1 2 3 4\n"}))
+e.result("wrote 8 chars to nums.txt")
+e.say("", ("write_file", {"path": "average.py", "content":
+    "import sys\n\n"
+    "with open(sys.argv[1], encoding='utf-8') as handle:\n"
+    "    nums = [float(x) for x in handle.read().split()]\n\n"
+    "print(sum(nums) / len(nums))\n"}))
+e.result("wrote 137 chars to average.py")
+e.say("", ("run_shell", {"command": "python average.py nums.txt"}))
+e.result("[exit code 0]\n2.5")
+e.finish("Created nums.txt and average.py; running it printed 2.5.")
+EXAMPLES.append(e)
+
+
 def main() -> int:
     out = Path(__file__).with_name("sft.jsonl")
     with out.open("w", encoding="utf-8") as sink:

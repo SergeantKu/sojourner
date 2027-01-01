@@ -11,11 +11,11 @@ speak the **Sojourner tool-call protocol**: it emits DeepSeek-native tool calls 
 - Adapter: LoRA, r=16, alpha=32, dropout=0.05, on q/k/v/o/gate/up/down projections
 - Trainable parameters: 18,464,768 / 1,795,552,768 (1.03%)
 - Precision: fp16 (trained on an NVIDIA GTX 1060 6GB, Pascal sm_61)
-- Runtime: 102 optimizer steps, 1578.8 s (~26.3 min), 6 epochs on 40 examples (34 train / 6 validation),
-  early stopping fired at epoch 6 (`--early-stop-patience 2`)
+- Runtime: 84 optimizer steps, 1010.2 s (~16.8 min), 4 epochs on 48 examples (41 train / 7 validation),
+  early stopping fired at epoch 4 (`--early-stop-patience 2`)
 - Loss: assistant-only (prompt and tool-result tokens masked with -100)
-- Train loss: 0.4625 average; validation loss by epoch: 0.757 → 0.496 → 0.459 → 0.458 → 0.466 → 0.468
-- Checkpoint selection: the merged model is built from the best adapter (epoch 4, eval_loss 0.4577);
+- Train loss: 0.5041 average; validation loss by epoch: 1.195 → 1.074 → 1.077 → 1.080
+- Checkpoint selection: the merged model is built from the best adapter (epoch 2, eval_loss 1.0743);
   the last-epoch adapter is kept at `checkpoints/sojourner-lora/` and the best one at `best/`
 
 Artifacts (not stored in the git repo; publish separately, e.g. on Hugging Face Hub):
@@ -27,14 +27,14 @@ Artifacts (not stored in the git repo; publish separately, e.g. on Hugging Face 
 
 ## Training data
 
-`data/sft.jsonl` — 40 conversations hand-written for this project
+`data/sft.jsonl` — 48 conversations hand-written for this project
 (generator: `data/make_seed_sft.py`), rendered with the DeepSeek native tool format
 (`sojourner/native_format.py`). No external, leaked, or proprietary source code or model outputs
-are used. Token lengths after rendering: 192–964. Split with seed 42: 34 train / 6 validation.
+are used. Token lengths after rendering: 235–1022. Split with seed 42: 41 train / 7 validation.
 
 The adapter was trained with `--assistant-only` (prompt and tool-result tokens get label -100;
 trainable token share 14–48%, median 42%), `--val-ratio 0.15` and `--early-stop-patience 2`.
-Training command: `--epochs 6 --lr 1.5e-4 --lora-r 16 --lora-alpha 32 --max-len 992
+Training command: `--epochs 4 --lr 1.5e-4 --lora-r 16 --lora-alpha 32 --max-len 1024
 --batch-size 1 --grad-accum 2 --val-ratio 0.15 --assistant-only --early-stop-patience 2 --merge`.
 
 The DeepSeek-R1 chat template ships with a quirk: it only renders `tool_calls` when the assistant
@@ -57,11 +57,12 @@ results : <|tool_outputs_begin|><|tool_output_begin|>{result}<|tool_output_end|>
 
 ## Out-of-scope and limitations
 
-- **Not a general-purpose coding model.** 40 training examples only make the model memorize the
+- **Not a general-purpose coding model.** 48 training examples only make the model memorize the
   tool-call protocol and a set of templated tasks; content quality is low and generalization is weak.
-  The validation split has just 6 examples and validation loss rises slightly after epoch 4.
-  On the first 4 seed tasks (artifact/command checks) it passes 0/4 (4/4 loops complete); on
-  `mathops` it creates both files but the generated unittest class does not subclass `TestCase`.
+  The validation split has just 7 examples and validation loss rises slightly after epoch 2.
+  On the first 4 seed tasks (artifact/command checks) it passes 0/4 (4/4 loops complete): `mathops`
+  degenerates to an empty reply, `word_count` and `todo_cli` miss the script, `csv_summary` writes
+  both files but its script has a missing-parenthesis SyntaxError.
 - Long prompts can still trigger repetitive degenerate tool-call arguments; cap generation and
   review outputs.
 - Tool-call arguments degrade on unseen tasks; always review file writes and shell commands.

@@ -242,6 +242,7 @@ def main() -> int:
         max_steps=args.max_steps,
         eval_strategy="epoch" if eval_dataset is not None else "no",
         per_device_train_batch_size=args.batch_size,
+        per_device_eval_batch_size=1,  # eval batch 8 x long sequences OOMs on 6 GB cards
         gradient_accumulation_steps=args.grad_accum,
         learning_rate=args.lr,
         lr_scheduler_type="cosine",

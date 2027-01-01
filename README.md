@@ -11,7 +11,7 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 | --- | --- |
 | 离线单测 | 29 项，全部通过（无需 API / GPU） |
 | 许可证 | MIT（代码、SFT 数据、适配器权重） |
-| 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，102 步 / 26.3 分钟 |
+| 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，84 步 / 16.8 分钟 |
 | 模型卡 | [MODEL_CARD.md](MODEL_CARD.md) |
 
 ## 特性
@@ -84,7 +84,7 @@ sojourner/
 ├── data/
 │   ├── seed_tasks.jsonl  #   8 个自拟沙箱任务，用于采集轨迹和评测
 │   ├── make_seed_sft.py  #   生成手写 SFT 数据（自产，无外部语料）
-│   └── sft.jsonl         #   40 条 Sojourner 工具调用对话
+│   └── sft.jsonl         #   48 条 Sojourner 工具调用对话
 ├── train/
 │   ├── train_lora.py     # LoRA / QLoRA SFT 训练脚本（支持 --merge / --val-ratio / --assistant-only / 早停）
 │   └── eval_agent.py     # 种子任务端到端评测（产物/命令检查，支持 --local-model）
@@ -136,14 +136,14 @@ sojourner export traces -o data/sft.jsonl
 DeepSeek 官方明确允许蒸馏与商用；分发衍生模型时保留许可与版权声明、注明修改，并遵守其使用限制。
 
 ```bash
-# 推荐配置：assistant-only 损失 + 15% 验证集 + 早停 + 合并权重（本仓库 v4 权重即由此命令产出）
+# 推荐配置：assistant-only 损失 + 15% 验证集 + 早停 + 合并权重（本仓库 v5 权重即由此命令产出）
 # 1.5B 全量 fp16 LoRA 可在 6GB 显存跑（实测见下）；7B+ 建议用 --qlora 且 16GB 以上显存
 python train/train_lora.py \
     --base deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B \
     --data data/sft.jsonl \
     --output checkpoints/sojourner-lora \
-    --epochs 6 --lr 1.5e-4 --lora-r 16 --lora-alpha 32 \
-    --max-len 992 --batch-size 1 --grad-accum 2 \
+    --epochs 4 --lr 1.5e-4 --lora-r 16 --lora-alpha 32 \
+    --max-len 1024 --batch-size 1 --grad-accum 2 \
     --val-ratio 0.15 --assistant-only --early-stop-patience 2 --merge
 ```
 
@@ -177,31 +177,35 @@ datasets `3.6.0`、accelerate `1.9.0`；底座 `DeepSeek-R1-Distill-Qwen-1.5B`�
 ```bash
 PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:64 python -u train/train_lora.py \
   --base models/DeepSeek-R1-Distill-Qwen-1.5B --data data/sft.jsonl \
-  --output checkpoints/sojourner-lora --epochs 6 --lr 1.5e-4 \
-  --lora-r 16 --lora-alpha 32 --max-len 992 --batch-size 1 --grad-accum 2 \
+  --output checkpoints/sojourner-lora --epochs 4 --lr 1.5e-4 \
+  --lora-r 16 --lora-alpha 32 --max-len 1024 --batch-size 1 --grad-accum 2 \
   --val-ratio 0.15 --assistant-only --early-stop-patience 2 --merge
 ```
 
-- 数据：40 条样本按 seed 42 切成 34 训练 / 6 验证（渲染长度 192–964 token）；可训练参数 18,464,768 / 1,795,552,768（1.03%）
-- **102 步、1578.8 秒（约 26.3 分钟）**；train_loss 0.4625
-- eval_loss 逐轮：0.757 → 0.496 → 0.459 → **0.458（第 4 轮最佳）** → 0.466 → 0.468；第 6 轮触发 `--early-stop-patience 2` 早停
-- `--merge` 合并的是第 4 轮最优适配器（`checkpoints/sojourner-lora/best`），根目录保留末轮适配器；摘要见 `training_summary.json`
+- 数据：48 条样本按 seed 42 切成 41 训练 / 7 验证（渲染长度 235–1022 token）；可训练参数 18,464,768 / 1,795,552,768（1.03%）
+- **84 步、1010.2 秒（约 16.8 分钟）**；train_loss 0.5041
+- eval_loss 逐轮：1.195 → **1.074（第 2 轮最佳）** → 1.077 → 1.080；第 4 轮触发 `--early-stop-patience 2` 早停
+  （验证集在 v5 换成了 7 条新样本，数值与 v4 不可直接比较）
+- `--merge` 合并的是第 2 轮最优适配器（`checkpoints/sojourner-lora/best`），根目录保留末轮适配器；摘要见 `training_summary.json`
+- `per_device_eval_batch_size=1`：默认 eval batch 8 × 1022 token 在 6GB 卡上会 OOM，已固定为 1
 - 显存峰值约 6.0GB（贴近 6GB 上限，WDDM 有少量溢出）
 - 本地 Agent 端到端（`--local-model`，`mode=auto`，单次约 30 秒）：
   - `Create hello.py that prints 'hello from Sojourner' and run it.` → 3 步成功：`write_file → run_shell`（返回 `hello from Sojourner`）`→ finish`
 - 种子任务评测（`python train/eval_agent.py --local-model checkpoints/sojourner-lora-merged --limit 4 --max-steps 8`，默认 `max_new_tokens=512`）：
   **产物校验通过 0/4，循环完成 4/4**。评测要求「循环以 finish 结束」且「文件存在 + 命令退出码/关键字」全部通过才算通过：
-  - `mathops` 2/3：已写出 `mathops.py` 与 `test_mathops.py`，但测试类未继承 `unittest.TestCase`、也没写断言，`unittest` 跑了 0 个测试
-  - `word_count` 1/3、`todo_cli` 0/3、`csv_summary` 1/3：只写了输入/数据文件，没有写出对应脚本
-  相比 v3（前 3 个任务 0/3 且 `mathops` 空回复），v4 在 `mathops` 上已能把两个文件写出来，但仍远不具备独立完成开发任务的能力。
+  - `mathops` 0/3：第 1 步生成退化，解析为空回复，两个文件均未写出
+  - `word_count` 1/3：只写出空的 `sample.txt`，没有 `count_words.py`
+  - `todo_cli` 0/3：共 7 步，写了 `todo.json` 但未写出 `todo.py`
+  - `csv_summary` 2/3：`data.csv` 与 `csv_summary.py` 都已写出，但脚本 `print(next(iter(rows))` 缺右括号，`SyntaxError` 导致命令检查失败
+  与 v4（`mathops` 2/3、`csv_summary` 1/3）相比，v5 的进展分散在不同任务上，整体仍为 0/4；1.5B 模型写出长脚本仍不可靠。
 
 ## 已知局限
 
-- 40 条样本只能让模型记住工具调用协议与一批模板化任务，**泛化很弱，不是通用编程模型**；
+- 48 条样本只能让模型记住工具调用协议与一批模板化任务，**泛化很弱，不是通用编程模型**；
   要得到真正可用的 Sojourner，需要按上文采集几百条真实轨迹、扩大 held-out 验证集并配合 `--assistant-only` 训练。
-- 验证集只有 6 条，eval_loss 仍在第 4 轮后回升；已按 `eval_loss` 自动保留并合并第 4 轮最优适配器（并用 `--early-stop-patience 2` 早停），
-  但验证集规模太小，最优轮次的选择仍不稳定。
-- 模型在较长任务上仍会生成重复退化内容（如同一条 `import sys` 反复出现）或只写数据文件不写脚本，导致评测失败。
+- 验证集只有 7 条，eval_loss 在第 2 轮后回升；已按 `eval_loss` 自动保留并合并最优适配器并用早停，但验证集小、最优轮次选择不稳定。
+- 模型在较长任务上仍会生成重复退化内容、空回复或代码语法错误（少括号、测试类未继承 `TestCase` 等），导致评测失败；
+  评测 0/4 说明 1.5B 底座 + 48 条 SFT 数据还不足以支撑独立开发任务。
 - `--assistant-only` 仅支持 DeepSeek 原生格式的 tokenizer；训练脚本要求在 transformers < 5 上运行。
 - 本地推理为贪心解码、fp16、单卡加载，6GB 显存下 `1.5B` 可用；更大的底座请用 `--qlora` 并准备更大显存。
 
