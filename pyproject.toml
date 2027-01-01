@@ -40,3 +40,7 @@ sojourner = "sojourner.cli:main"
 
 [tool.setuptools]
 packages = ["sojourner"]
+
+[project.urls]
+Homepage = "https://github.com/SergeantKu/sojourner"
+Source = "https://github.com/SergeantKu/sojourner"
