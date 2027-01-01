@@ -24,7 +24,7 @@
     currentId: null,
     messages: [],
     settings: { ...DEFAULTS },
-    theme: localStorage.getItem('soj_theme') || 'dark',
+    theme: localStorage.getItem('soj_theme') || 'light',
     streaming: false,
     abort: null,
     search: '',
