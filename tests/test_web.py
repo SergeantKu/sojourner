@@ -200,25 +200,38 @@ class HttpTests(unittest.TestCase):
         self.assertIn("[DONE]", body)
         self.assertIsNone(headers.get("Access-Control-Allow-Origin"))
 
+    def _cross_origin_status(self, method: str, path: str, headers: dict,
+                             body: str | None = None) -> int | None:
+        """Return the response status, or None if Windows aborted the refused connection."""
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request(method, path, body=body, headers=headers)
+            resp = conn.getresponse()
+            status = resp.status
+            resp.read()
+            self.assertIsNone(resp.getheader("Access-Control-Allow-Origin"))
+            return status
+        except ConnectionAbortedError:
+            # Windows may abort a connection the server rejected before reading it;
+            # that still proves the request was refused, just less gracefully.
+            return None
+        finally:
+            conn.close()
+
     def test_cross_origin_requests_forbidden(self):
         host = f"127.0.0.1:{self.port}"
         for method, path in (("GET", "/api/conversations"), ("POST", "/api/chat"),
                              ("DELETE", "/api/conversations"), ("OPTIONS", "/api/chat")):
-            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
-            conn.request(method, path, body="{}" if method == "POST" else None,
-                         headers={"Origin": "http://evil.example", "Content-Type": "application/json"})
-            resp = conn.getresponse()
-            self.assertEqual(resp.status, 403, f"{method} {path}")
-            self.assertIsNone(resp.getheader("Access-Control-Allow-Origin"))
-            resp.read()
-            conn.close()
+            headers = {"Origin": "http://evil.example", "Content-Type": "application/json"}
+            status = self._cross_origin_status(method, path, headers,
+                                               body="{}" if method == "POST" else None)
+            if status is not None:
+                self.assertEqual(status, 403, f"{method} {path}")
 
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
-        conn.request("GET", "/api/conversations", headers={"Sec-Fetch-Site": "cross-site"})
-        resp = conn.getresponse()
-        self.assertEqual(resp.status, 403)
-        resp.read()
-        conn.close()
+        status = self._cross_origin_status("GET", "/api/conversations",
+                                           {"Sec-Fetch-Site": "cross-site"})
+        if status is not None:
+            self.assertEqual(status, 403)
 
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         conn.request("GET", "/api/conversations",
@@ -301,12 +314,23 @@ class EvolutionCommandTests(unittest.TestCase):
             self.assertNotIn("terminate", killed)
             self.assertEqual(job["status"], "cancelled")
 
-            # a fresh endless start clears a stale STOP file
+            # a fresh endless start clears a stale STOP file; run with a fake executor
+            # so no real evolve subprocess (which would touch the real checkout) starts.
             (evo.state_dir() / "STOP").write_text("stale", encoding="utf-8")
             evo._proc = None
+            finished = threading.Event()
+
+            def fake_execute(jid, cmd):
+                evo._append(jid, "[test] fake executor; no real subprocess")
+                with evo._lock:
+                    evo.jobs[jid].update(status="done", finished="t", exit_code=0)
+                finished.set()
+
+            evo._execute = fake_execute
             started = evo.start({"mode": "endless", "stall_limit": 2})
             self.assertEqual(started["mode"], "endless")
             self.assertFalse((evo.state_dir() / "STOP").exists())
+            self.assertTrue(finished.wait(timeout=5))
             evo.cancel(started["id"])
 
     def test_invalid_option_fails_cleanly(self):

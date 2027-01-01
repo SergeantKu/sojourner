@@ -110,6 +110,13 @@ class EvolutionManager:
         per_cycle = max(1, min(24, int(opts.get("per_cycle", 6))))
         seed = int(opts.get("seed", 42))
         cmd += ["--per-cycle", str(per_cycle), "--seed", str(seed)]
+        # Pin every relative path to this manager's root: the CLI resolves relative
+        # paths against the repo root, which would leak test runs into a real checkout.
+        cmd += ["--state-dir", str(self.root / "evolution"),
+                "--auto-sft", str(self.root / "data/auto_sft.jsonl"),
+                "--seed-sft", str(self.root / "data/sft.jsonl"),
+                "--best-model", str(self.root / "checkpoints/sojourner-lora-merged"),
+                "--base", str(self.root / "models/DeepSeek-R1-Distill-Qwen-1.5B")]
         if mode == "dry-run":
             cmd += ["--dry-run", "--cycles", str(max(1, min(5, int(opts.get("cycles", 1)))))]
         elif mode == "baseline":
