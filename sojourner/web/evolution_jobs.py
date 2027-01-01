@@ -78,6 +78,39 @@ class EvolutionManager:
             "total_sft": lines("data/sft.jsonl") + lines("data/auto_sft.jsonl"),
         }
 
+    def stats(self) -> dict:
+        """Aggregate per-builder synthesis quality and promotion counts from history.
+
+        Mirrors ``sojourner.evolution.curriculum`` (weight = 0.4 + pass rate) so the
+        web UI can show exactly how the next endless run will steer task generation.
+        """
+        state = self.state()
+        agg: dict[str, list[int]] = {}
+        promotions = 0
+        full_cycles = 0
+        for entry in _jsonl(self.state_dir() / "history.jsonl"):
+            if not isinstance(entry, dict):
+                continue
+            if (entry.get("decision") or {}).get("promoted"):
+                promotions += 1
+            per_builder = (entry.get("synthesis") or {}).get("per_builder") or {}
+            if per_builder:
+                full_cycles += 1
+            for name, cell in per_builder.items():
+                bucket = agg.setdefault(str(name), [0, 0])
+                bucket[0] += int(cell.get("verified") or 0)
+                bucket[1] += int(cell.get("generated") or 0)
+        builders: dict[str, dict] = {}
+        weights: dict[str, float] = {}
+        for name, (verified, generated) in sorted(agg.items()):
+            rate = verified / generated if generated else 0.0
+            builders[name] = {"generated": generated, "verified": verified,
+                              "pass_rate": round(rate, 3)}
+            weights[name] = round(0.4 + rate, 3)
+        return {"cycles": int(state.get("cycles") or 0), "promotions": promotions,
+                "full_cycles": full_cycles, "per_builder": builders,
+                "curriculum_weights": weights or None}
+
     def capabilities(self) -> dict:
         return {
             "merged_model": (self.root / "checkpoints/sojourner-lora-merged/config.json").is_file(),
@@ -94,6 +127,7 @@ class EvolutionManager:
             "running": running["id"] if running else None,
             "modes": sorted(MODES),
             "state": self.state(),
+            "stats": self.stats(),
             "history": self.history(),
             "counts": self.counts(),
             "capabilities": self.capabilities(),

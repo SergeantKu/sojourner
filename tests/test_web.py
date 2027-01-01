@@ -340,6 +340,45 @@ class EvolutionCommandTests(unittest.TestCase):
                 evo.start({"mode": "dry-run", "per_cycle": "abc"})
             self.assertIsNone(evo.status()["running"])
 
+    def test_stats_aggregates_builders_and_promotions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            evo = EvolutionManager(root=Path(tmp), enabled=True)
+            state_dir = evo.state_dir()
+            state_dir.mkdir(parents=True)
+            (state_dir / "state.json").write_text(
+                json.dumps({"cycles": 2}), encoding="utf-8")
+            lines = [
+                {"cycle": 1, "mode": "full", "decision": {"promoted": False},
+                 "synthesis": {"per_builder": {"cli": {"generated": 3, "verified": 3},
+                                               "data": {"generated": 3, "verified": 0}}}},
+                {"cycle": 2, "mode": "full", "decision": {"promoted": True},
+                 "synthesis": {"per_builder": {"cli": {"generated": 2, "verified": 1}}}},
+                {"cycle": 0, "mode": "verify-only", "synthesis": {}},
+                {"type": "baseline"},
+            ]
+            (state_dir / "history.jsonl").write_text(
+                "\n".join(json.dumps(e) for e in lines) + "\n", encoding="utf-8")
+            stats = evo.stats()
+            self.assertEqual(stats["cycles"], 2)
+            self.assertEqual(stats["promotions"], 1)
+            self.assertEqual(stats["full_cycles"], 2)
+            self.assertEqual(stats["per_builder"]["cli"],
+                             {"generated": 5, "verified": 4, "pass_rate": 0.8})
+            self.assertEqual(stats["per_builder"]["data"],
+                             {"generated": 3, "verified": 0, "pass_rate": 0.0})
+            # weight formula matches sojourner.evolution.curriculum (0.4 + pass rate)
+            self.assertEqual(stats["curriculum_weights"], {"cli": 1.2, "data": 0.4})
+            # stats must also surface in the status payload the web UI consumes
+            self.assertEqual(evo.status()["stats"]["promotions"], 1)
+
+    def test_stats_empty_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            evo = EvolutionManager(root=Path(tmp), enabled=True)
+            stats = evo.stats()
+            self.assertEqual(stats["cycles"], 0)
+            self.assertIsNone(stats["curriculum_weights"])
+            self.assertEqual(stats["per_builder"], {})
+
 
 class DownloadHttpTests(unittest.TestCase):
     @classmethod

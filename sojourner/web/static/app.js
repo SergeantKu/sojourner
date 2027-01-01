@@ -507,6 +507,23 @@
     }).join('');
   }
 
+  function evoStatsHtml(stats) {
+    if (!stats) return '';
+    const rows = Object.entries(stats.per_builder || {}).map(([name, d]) => {
+      const w = stats.curriculum_weights?.[name];
+      const wTag = w != null ? `<span class="evo-tag ok">权重 ${esc(w)}</span>` : '';
+      return `<div class="evo-entry"><div class="row"><strong>${esc(name)}</strong>
+        <span class="spacer"></span><span class="evo-note">合成通过率 ${esc(d.pass_rate)}（${esc(d.verified)}/${esc(d.generated)}）</span>${wTag}</div>
+        <div class="detail">无限进化会按通过率自动调整该类任务的合成配比。</div></div>`;
+    }).join('');
+    if (!rows) return '';
+    return `<div class="section-title">进化统计 · 课程导向</div>
+      <div class="evo-grid">
+        <div class="evo-card"><div class="k">完整轮次</div><div class="v">${esc(stats.full_cycles ?? 0)}</div></div>
+        <div class="evo-card"><div class="k">晋升次数</div><div class="v">${esc(stats.promotions ?? 0)}</div></div>
+      </div>${rows}`;
+  }
+
   function renderEvolutionBody() {
     const e = state.evo;
     if (!e) return '<div class="evo-note">正在加载自进化状态…</div>';
@@ -528,6 +545,7 @@
         <div class="evo-card"><div class="k">已验证轨迹</div><div class="v">${esc(e.counts?.auto_sft ?? 0)}</div></div>
         <div class="evo-card"><div class="k">SFT 总量</div><div class="v">${esc(e.counts?.total_sft ?? 0)}</div></div>
       </div>
+      ${evoStatsHtml(e.stats)}
       <div class="section-title">执行控制</div>
       <div class="evo-note">${e.enabled
         ? (ready ? '● 本地模型与训练器就绪，可运行完整闭环。' : '○ 未检测到本地合并权重，仅建议运行「干跑校验」。')
