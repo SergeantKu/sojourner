@@ -70,6 +70,8 @@ chcp 65001 >nul
 cd /d "%~dp0"
 set HOST=0.0.0.0
 set PORT=8766
+set SOJOURNER_EVOLUTION=1
+set SOJOURNER_DATA_CODE=1
 python -c "import sys; sys.exit(0 if sys.version_info>=(3,10) else 1)" || (
   echo [Sojourner] Python 3.10+ is required: https://www.python.org/downloads/
   pause
@@ -79,6 +81,7 @@ python -c "import sys; sys.exit(0 if sys.version_info>=(3,10) else 1)" || (
     windows += lan_hint
     windows += """echo [Sojourner] Starting free local web platform (MIT, zero tokens)...
 echo [Sojourner] PC: http://localhost:%PORT%/   Phone/tablet: same Wi-Fi, URL above
+echo [Sojourner] Self-evolution panel and data lab are enabled on this deployment.
 python -m sojourner.web.server
 pause
 """
@@ -92,8 +95,11 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 export HOST=0.0.0.0
 export PORT=8766
+export SOJOURNER_EVOLUTION=1
+export SOJOURNER_DATA_CODE=1
 echo "[Sojourner] LAN: http://$(ipconfig getifaddr en0 2>/dev/null || hostname):8766/"
 echo "[Sojourner] PC: http://localhost:8766/  |  Phone/tablet: same Wi-Fi"
+echo "[Sojourner] Self-evolution panel and data lab are enabled on this deployment."
 exec python3 -m sojourner.web.server
 """
 
@@ -106,8 +112,11 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 export HOST=0.0.0.0
 export PORT=8766
+export SOJOURNER_EVOLUTION=1
+export SOJOURNER_DATA_CODE=1
 echo "[Sojourner] LAN: http://$(hostname -I 2>/dev/null | awk '{print $1}' || hostname):8766/"
 echo "[Sojourner] PC: http://localhost:8766/  |  Phone/tablet: same Wi-Fi"
+echo "[Sojourner] Self-evolution panel and data lab are enabled on this deployment."
 exec python3 -m sojourner.web.server
 """
 
@@ -125,6 +134,8 @@ echo "            the recommended setup is connecting to your PC over the same W
 echo "[Sojourner] In Settings choose 'local' and set local URL to http://<PC-IP>:8765/v1"
 export HOST=0.0.0.0
 export PORT=8766
+export SOJOURNER_EVOLUTION=1
+export SOJOURNER_DATA_CODE=1
 exec python -m sojourner.web.server
 """
 
@@ -137,6 +148,8 @@ echo "[Sojourner] iOS sandbox cannot run PyTorch/1.5B fp16 locally; use the PC's
 echo "            local model or an OpenAI-compatible endpoint in Settings."
 export HOST=0.0.0.0
 export PORT=8766
+export SOJOURNER_EVOLUTION=1
+export SOJOURNER_DATA_CODE=1
 exec python3 -m sojourner.web.server
 """
 

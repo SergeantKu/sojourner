@@ -23,6 +23,39 @@ from sojourner.web import server  # noqa: E402
 from sojourner.web.evolution_jobs import MODES, EvolutionManager  # noqa: E402
 
 
+class PublicBindTests(unittest.TestCase):
+    def test_loopback_and_lan_are_personal_but_wildcards_are_public(self):
+        # loopback and hostname
+        self.assertFalse(server._is_public_bind("127.0.0.1"))
+        self.assertFalse(server._is_public_bind("localhost"))
+        self.assertFalse(server._is_public_bind("::1"))
+        self.assertFalse(server._is_public_bind("[::1]"))
+        self.assertFalse(server._is_public_bind(""))
+        # private LAN bind: phones/tablets on the same Wi-Fi, still a personal deployment
+        self.assertFalse(server._is_public_bind("192.168.1.20"))
+        self.assertFalse(server._is_public_bind("10.0.0.5"))
+        self.assertFalse(server._is_public_bind("172.16.3.4"))
+        self.assertFalse(server._is_public_bind("172.31.255.9"))
+        # unspecified / unknown hosts could face any network: conservative default
+        self.assertTrue(server._is_public_bind("0.0.0.0"))
+        self.assertTrue(server._is_public_bind("::"))
+        self.assertTrue(server._is_public_bind("example.com"))
+        self.assertTrue(server._is_public_bind("8.8.8.8"))
+
+    def test_evolution_env_override_enables_on_wildcard_bind(self):
+        """Launch scripts set SOJOURNER_EVOLUTION=1; the same env override must
+        enable evolution even when the server binds 0.0.0.0 for phone/tablet access."""
+        import os
+        import unittest.mock
+        with tempfile.TemporaryDirectory() as tmp:
+            with unittest.mock.patch.dict(os.environ, {"SOJOURNER_EVOLUTION": "1"}):
+                evo = EvolutionManager(root=Path(tmp), public_host=True)
+                self.assertTrue(evo.enabled)
+            with unittest.mock.patch.dict(os.environ, {"SOJOURNER_EVOLUTION": "0"}):
+                evo = EvolutionManager(root=Path(tmp), public_host=True)
+                self.assertFalse(evo.enabled)
+
+
 class StoreTests(unittest.TestCase):
     def test_crud_and_metadata_preservation(self):
         with tempfile.TemporaryDirectory() as tmp:

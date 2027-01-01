@@ -73,6 +73,15 @@ class SourceBundleTests(unittest.TestCase):
             self.assertIn("sojourner.web.server", scripts[name])
         self.assertIn("huggingface.co", scripts["fetch-model.py"])
 
+    def test_launch_scripts_enable_evolution_everywhere(self):
+        """Every device launched via a script gets the self-evolution module."""
+        scripts = downloads._script_texts()
+        self.assertIn("set SOJOURNER_EVOLUTION=1", scripts["start-windows.bat"])
+        self.assertIn("set SOJOURNER_DATA_CODE=1", scripts["start-windows.bat"])
+        for name in ("start-macos.sh", "start-linux.sh", "start-termux.sh", "start-ios.sh"):
+            self.assertIn("export SOJOURNER_EVOLUTION=1", scripts[name])
+            self.assertIn("export SOJOURNER_DATA_CODE=1", scripts[name])
+
     def test_catalog_and_whitelist(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

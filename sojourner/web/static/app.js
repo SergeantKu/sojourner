@@ -548,8 +548,8 @@
       ${evoStatsHtml(e.stats)}
       <div class="section-title">执行控制</div>
       <div class="evo-note">${e.enabled
-        ? (ready ? '● 本地模型与训练器就绪，可运行完整闭环。' : '○ 未检测到本地合并权重，仅建议运行「干跑校验」。')
-        : '⚠ 公开部署默认禁用训练执行；如需开启请设置 SOJOURNER_EVOLUTION=1。'}</div>
+        ? (ready ? '● 本地模型与训练器就绪，可运行完整闭环。手机/平板可在同一 Wi-Fi 打开本页远程控制进化。' : '○ 未检测到本地合并权重，仅建议运行「干跑校验」。')
+        : '⚠ 面向公网的部署默认禁用训练执行；用平台启动脚本部署（已含 SOJOURNER_EVOLUTION=1）或手动设置该变量即可开启。'}</div>
       <div class="evo-actions">
         <button class="btn" id="evoDryBtn" ${dis}>⟳ 干跑校验</button>
         <button class="btn" id="evoBaseBtn" ${dis}>◎ 测量基线</button>

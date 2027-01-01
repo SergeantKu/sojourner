@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import csv
 import io
+import ipaddress
 import json
 import mimetypes
 import os
@@ -1101,6 +1102,28 @@ class WebHandler(BaseHTTPRequestHandler):
                 pass
 
 
+def _is_public_bind(host: str) -> bool:
+    """Whether binding ``host`` exposes the server beyond a personal deployment.
+
+    Loopback and RFC1918/private addresses (e.g. binding the LAN IP so phones and
+    tablets on the same Wi-Fi can reach Sojourner) are personal deployments: the
+    self-evolution panel and data-lab code execution stay enabled by default.
+    An unspecified address (``0.0.0.0``/``::``) or a non-resolvable hostname could
+    face any network, so the conservative public default applies there; launch
+    scripts override it explicitly with ``SOJOURNER_EVOLUTION=1``.
+    """
+    host = str(host or "").strip().strip("[]").lower()
+    if host in ("", "localhost"):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return True  # unknown hostname: keep the safe public default
+    if ip.is_unspecified:
+        return True
+    return not (ip.is_loopback or ip.is_private)
+
+
 def build_server(host: str | None = None, port: int | None = None,
                  store: ConversationStore | None = None,
                  evolution: EvolutionManager | None = None,
@@ -1109,7 +1132,7 @@ def build_server(host: str | None = None, port: int | None = None,
                  data_store: data_lab.DatasetStore | None = None) -> ThreadingHTTPServer:
     port = int(port if port is not None else os.environ.get("PORT", 8766))
     host = host or os.environ.get("HOST", "0.0.0.0" if os.environ.get("PORT") else "127.0.0.1")
-    public_host = host not in ("127.0.0.1", "localhost", "::1")
+    public_host = _is_public_bind(host)
     evo = evolution or (EvolutionManager(public_host=True) if public_host else WebHandler.evolution)
     handler = type("BoundWebHandler", (WebHandler,),
                    {"store": store or WebHandler.store, "evolution": evo,
