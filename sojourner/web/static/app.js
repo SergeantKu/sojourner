@@ -40,10 +40,11 @@
   };
 
   function loadEvoOpts() {
+    const fallback = { per_cycle: 6, eval_limit: 2, eval_max_steps: 4, max_steps: 12,
+                       stall_limit: 3, device: 'auto' };
     try {
-      return { per_cycle: 6, eval_limit: 2, eval_max_steps: 4, max_steps: 12, device: 'auto',
-        ...JSON.parse(localStorage.getItem('soj_evo_opts') || '{}') };
-    } catch { return { per_cycle: 6, eval_limit: 2, eval_max_steps: 4, max_steps: 12, device: 'auto' }; }
+      return { ...fallback, ...JSON.parse(localStorage.getItem('soj_evo_opts') || '{}') };
+    } catch { return { ...fallback }; }
   }
 
   // -------------------------------------------------------------------------
@@ -535,6 +536,7 @@
         <button class="btn" id="evoDryBtn" ${dis}>⟳ 干跑校验</button>
         <button class="btn" id="evoBaseBtn" ${dis}>◎ 测量基线</button>
         <button class="btn primary" id="evoFullBtn" ${dis}>✦ 运行一轮</button>
+        <button class="btn primary" id="evoEndlessBtn" ${dis}>∞ 无限进化</button>
         <button class="btn danger ${running ? '' : 'hidden'}" id="evoStopBtn">■ 停止</button>
       </div>
       <div class="section-title">运行参数</div>
@@ -543,6 +545,7 @@
         <div class="field"><label>评测样本数</label><input id="evoEvalLimit" type="number" min="1" max="8" step="1" value="${esc(o.eval_limit)}" ${dis}></div>
         <div class="field"><label>评测步数上限</label><input id="evoEvalSteps" type="number" min="1" max="32" step="1" value="${esc(o.eval_max_steps)}" ${dis}></div>
         <div class="field"><label>训练步数上限</label><input id="evoMaxSteps" type="number" min="1" max="100" step="1" value="${esc(o.max_steps)}" ${dis}></div>
+        <div class="field"><label>停滞停止（轮）</label><input id="evoStallLimit" type="number" min="1" max="10" step="1" value="${esc(o.stall_limit)}" ${dis}></div>
       </div>
       <div class="field"><label>训练设备</label>
         <select id="evoDevice" ${dis}>
@@ -550,6 +553,7 @@
           <option value="cpu" ${o.device === 'cpu' ? 'selected' : ''}>CPU（显存不足时可选）</option>
         </select>
         <div class="hint">完整轮次会在本机执行 LoRA 训练与评测（6GB 显卡约 8 分钟），只有严格改善才晋升；全程不消耗外部平台 token。</div>
+        <div class="hint">∞ 无限进化会连续循环：每轮根据历史合成通过率自动调整任务类型配比，连续 ${esc(o.stall_limit)} 轮无晋升自动停止；「■ 停止」会在当前轮结束后优雅暂停，随时可再启动继续。</div>
       </div>
       <div class="section-title">实时日志</div>
       <pre class="evo-log" id="evoLog">${esc(evoJobLine(activeJob))}</pre>
@@ -560,6 +564,7 @@
     $('evoDryBtn').onclick = () => startEvolution('dry-run');
     $('evoBaseBtn').onclick = () => startEvolution('baseline');
     $('evoFullBtn').onclick = () => startEvolution('full');
+    $('evoEndlessBtn').onclick = () => startEvolution('endless');
     $('evoStopBtn').onclick = cancelEvolution;
     if (running) streamEvolutionJob(e.running);
   }
@@ -635,6 +640,7 @@
       eval_limit: clamp('evoEvalLimit', 1, 8, 2),
       eval_max_steps: clamp('evoEvalSteps', 1, 32, 4),
       max_steps: clamp('evoMaxSteps', 1, 100, 12),
+      stall_limit: clamp('evoStallLimit', 1, 10, 3),
       device: $('evoDevice')?.value === 'cpu' ? 'cpu' : 'auto',
     };
     state.evoOpts = opts;
@@ -648,7 +654,9 @@
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mode, ...collectEvoOpts() }),
       });
-      toast('已启动自进化任务：' + mode);
+      const label = { 'dry-run': '干跑校验', baseline: '测量基线', full: '单轮进化',
+                      endless: '无限进化' }[mode] || mode;
+      toast('已启动：' + label);
       await refreshEvolution();
     } catch (err) { toast('启动失败：' + err.message, true); }
   }

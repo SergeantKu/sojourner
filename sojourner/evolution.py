@@ -50,10 +50,11 @@ class TaskSpec:
     task: str
     checks: list[dict]
     actions: list[list[tuple[str, dict]]]  # groups = assistant turns
+    builder: str = "cli"  # which generator family produced this task
 
     def as_dict(self) -> dict:
         return {"id": self.id, "task": self.task, "checks": self.checks,
-               "actions": [[[name, args] for name, args in group] for group in self.actions]}
+                "actions": [[[name, args] for name, args in group] for group in self.actions]}
 
 
 def _file_check(path: str) -> dict:
@@ -145,17 +146,64 @@ def _data_spec(rng: random.Random, tag: str) -> TaskSpec:
 
 
 _BUILDERS = (_cli_spec, _unittest_spec, _data_spec)
+_BUILDER_NAMES = tuple(b.__name__.lstrip("_").removesuffix("_spec") for b in _BUILDERS)
 
 
-def generate_specs(seed: int, count: int, tag_prefix: str = "c") -> list[TaskSpec]:
-    """Deterministic, parameterised tasks; the same seed always yields the same specs."""
+def generate_specs(seed: int, count: int, tag_prefix: str = "c",
+                   weights: dict | None = None) -> list[TaskSpec]:
+    """Deterministic, parameterised tasks; the same seed always yields the same specs.
+
+    ``weights`` maps builder names ("cli", "unittest", "data") to positive floats so
+    endless evolution can steer generation towards generator families that verify well.
+    """
     rng = random.Random(seed)
+    names = list(_BUILDER_NAMES)
+    weights = weights or {}
+    vals = {n: float(weights.get(n) or 0) for n in names}
+    pool = [n for n in names if vals[n] > 0]
+    if not pool:
+        pool = names
+        vals = {n: 1.0 for n in names}
+    total = sum(vals[n] for n in pool)
     specs: list[TaskSpec] = []
     for index in range(max(0, count)):
-        builder = _BUILDERS[index % len(_BUILDERS)]
-        tag = f"{tag_prefix}{seed}x{index}"
-        specs.append(builder(rng, tag))
+        pick = rng.random() * total
+        acc = 0.0
+        name = pool[-1]
+        for n in pool:
+            acc += vals[n]
+            if pick <= acc:
+                name = n
+                break
+        spec = _BUILDERS[names.index(name)](rng, f"{tag_prefix}{seed}x{index}")
+        spec.builder = name
+        specs.append(spec)
     return specs
+
+
+def curriculum(state_dir: Path | str, history_limit: int = 6) -> dict | None:
+    """Steering weights from recent synthesis pass rates; None means uniform.
+
+    Generators whose oracle tasks verify reliably produce most of the training
+    pool; unreliable ones are down-weighted (never removed, so exploration keeps
+    discovering whether they became viable again).
+    """
+    entries = read_jsonl(Path(state_dir) / "history.jsonl")
+    agg: dict[str, list[int]] = {}
+    for e in entries:
+        if not isinstance(e, dict) or e.get("mode") != "full":
+            continue
+        stats = (e.get("synthesis") or {}).get("per_builder") or {}
+        for name, stat in stats.items():
+            cell = agg.setdefault(str(name), [0, 0])
+            cell[0] += int(stat.get("verified") or 0)
+            cell[1] += int(stat.get("generated") or 0)
+    weights: dict[str, float] = {}
+    for name, (verified, generated) in agg.items():
+        if generated <= 0:
+            continue
+        weights[name] = round(0.4 + verified / generated, 3)
+    return weights or None
 
 
 # --------------------------------------------------------------------------
@@ -388,6 +436,8 @@ class EvolutionConfig:
     self_play_attempts: int = 1
     eval_baseline: bool = False
     min_delta: float = 0.0
+    endless: bool = False       # keep evolving until STOP / stall limit
+    stall_limit: int = 3        # stop after N consecutive cycles without promotion (0 = never)
     quiet: bool = False
     log: list[str] = field(default_factory=list)
 
@@ -460,7 +510,8 @@ def _evaluate_candidate(config: EvolutionConfig, cycle_dir: Path, model: Path) -
     return metrics
 
 
-def run_cycle(config: EvolutionConfig, cycle: int, state: dict) -> dict:
+def run_cycle(config: EvolutionConfig, cycle: int, state: dict,
+              weights: dict | None = None) -> dict:
     """Run one evolution cycle and return its history entry."""
     state_dir = config.path(config.state_dir)
     cycle_dir = state_dir / f"cycle_{cycle:03d}"
@@ -470,11 +521,18 @@ def run_cycle(config: EvolutionConfig, cycle: int, state: dict) -> dict:
                    "seed": tag_seed, "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
                    "dir": str(cycle_dir)}
 
-    specs = generate_specs(tag_seed, config.per_cycle, tag_prefix=f"c{cycle}_")
+    specs = generate_specs(tag_seed, config.per_cycle, tag_prefix=f"c{cycle}_", weights=weights)
     records, reports = verify_specs(specs, cycle_dir / "synthesis")
     new = append_verified(config.path(config.auto_sft), records)
+    per_builder: dict[str, dict] = {}
+    for spec, report in zip(specs, reports):
+        cell = per_builder.setdefault(spec.builder, {"generated": 0, "verified": 0})
+        cell["generated"] += 1
+        if report.get("passed"):
+            cell["verified"] += 1
     entry["synthesis"] = {"generated": len(specs), "verified": len(records),
-                          "new_examples": new, "reports": reports}
+                          "new_examples": new, "reports": reports,
+                          "per_builder": per_builder}
     (cycle_dir / "synthesis.json").write_text(
         json.dumps(entry["synthesis"], ensure_ascii=False, indent=2), encoding="utf-8")
     _log(config, f"cycle {cycle}: verified {len(records)}/{len(specs)} synthesised tasks, "
@@ -566,9 +624,35 @@ def evolve(config: EvolutionConfig) -> list[dict]:
     if config.eval_baseline and not config.dry_run:
         _measure_baseline(config, state_dir, state)
     start = state.get("cycles", 0)
-    entries = []
-    for cycle in range(start + 1, start + config.cycles + 1):
-        entries.append(run_cycle(config, cycle, state))
+    entries: list[dict] = []
+    stop_path = state_dir / "STOP"
+    stalled = 0
+    cycle = start
+    while True:
+        if not config.endless and len(entries) >= config.cycles:
+            break
+        if stop_path.is_file():
+            stop_path.unlink(missing_ok=True)
+            _log(config, "STOP file detected; endless evolution paused — "
+                         "start another run (or delete the file) to continue")
+            break
+        weights = curriculum(state_dir) if config.endless else None
+        if config.endless and weights:
+            _log(config, "curriculum weights from recent pass rates: " +
+                 ", ".join(f"{k}={v}" for k, v in sorted(weights.items())))
+        cycle += 1
+        entry = run_cycle(config, cycle, state, weights=weights)
+        entries.append(entry)
+        if not config.endless:
+            continue
+        if (entry.get("decision") or {}).get("promoted"):
+            stalled = 0
+        else:
+            stalled += 1
+            if config.stall_limit > 0 and stalled >= config.stall_limit:
+                _log(config, f"no promotion in {stalled} consecutive cycles; "
+                             f"stopping endless evolution (stall_limit={config.stall_limit})")
+                break
     if config.dry_run:
         save_state(state_dir / "state.json", state)
     _log(config, f"done: {len(entries)} cycle(s), state -> {state_dir / 'state.json'}, "

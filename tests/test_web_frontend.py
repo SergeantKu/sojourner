@@ -80,6 +80,13 @@ class WebFrontendTests(unittest.TestCase):
         self.assertNotIn("http://", lab)
         self.assertNotIn("https://", lab)
 
+    def test_endless_evolution_is_wired(self):
+        self.assertIn("evoEndlessBtn", self.source)
+        self.assertIn("startEvolution('endless')", self.source)
+        self.assertIn("evoStallLimit", self.source)
+        self.assertIn("stall_limit", self.source)
+        self.assertIn("停滞停止", self.source)
+
     def test_data_lab_js_syntax_if_node_available(self):
         node = shutil.which("node")
         if not node:

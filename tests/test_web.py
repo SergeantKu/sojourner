@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import threading
@@ -262,6 +263,51 @@ class EvolutionCommandTests(unittest.TestCase):
             dry = evo._command("dry-run", {"cycles": 999})
             self.assertEqual(dry[dry.index("--cycles") + 1], "5")
             self.assertIn("--dry-run", dry)
+
+    def test_endless_command_and_graceful_stop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            evo = EvolutionManager(root=Path(tmp), enabled=True)
+            cmd = evo._command("endless", {"stall_limit": 99, "max_steps": 12})
+            self.assertIn("--endless", cmd)
+            self.assertEqual(cmd[cmd.index("--stall-limit") + 1], "10")
+            self.assertIn("--eval-baseline", cmd)
+            self.assertNotIn("--cycles", cmd)
+
+            # cancel on an endless job writes STOP and never force-kills within grace
+            job = {"id": "j", "mode": "endless", "status": "running", "started": "t",
+                   "finished": None, "exit_code": None, "lines": [], "command": "x",
+                   "result": None}
+            evo.jobs["j"] = job
+            killed = []
+
+            class FakeProc:
+                def poll(self):
+                    return None
+
+                def wait(self, timeout=None):
+                    killed.append(("wait", timeout))
+                    raise subprocess.TimeoutExpired("proc", timeout)
+
+                def terminate(self):
+                    killed.append("terminate")
+
+                def kill(self):
+                    killed.append("kill")
+
+            evo._proc = FakeProc()
+            evo.cancel("j")
+            self.assertTrue((evo.state_dir() / "STOP").is_file())
+            self.assertIn(("wait", 5), killed)
+            self.assertNotIn("terminate", killed)
+            self.assertEqual(job["status"], "cancelled")
+
+            # a fresh endless start clears a stale STOP file
+            (evo.state_dir() / "STOP").write_text("stale", encoding="utf-8")
+            evo._proc = None
+            started = evo.start({"mode": "endless", "stall_limit": 2})
+            self.assertEqual(started["mode"], "endless")
+            self.assertFalse((evo.state_dir() / "STOP").exists())
+            evo.cancel(started["id"])
 
     def test_invalid_option_fails_cleanly(self):
         with tempfile.TemporaryDirectory() as tmp:

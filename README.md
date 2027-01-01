@@ -20,7 +20,7 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 
 | 项目状态 | |
 | --- | --- |
-| 离线单测 | 110 项，全部通过（无需 API / GPU） |
+| 离线单测 | 117 项，全部通过（无需 API / GPU） |
 | 作者 | Shaojun Gu |
 | 许可证 | MIT（代码、SFT 数据、适配器权重） |
 | 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，84 步 / 16.8 分钟 |
@@ -31,7 +31,7 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 - **纯标准库 Agent 核心**：工具注册表、分层权限门、步数预算、上下文压缩、JSONL 轨迹记录、实时步骤输出。
 - **多种后端**：任意 OpenAI 兼容端点（DeepSeek API、vLLM、Ollama……）或本地 fp16 Hugging Face 模型（默认贪心，可选 best-of-N 采样挑选有效工具调用）。
 - **本地 OpenAI 兼容服务 + 聊天界面**：`sojourner serve` 在本机起 `/v1/chat/completions`，`sojourner launch` 再自动打开自包含的本地聊天页；不联网、零平台 token、无限次调用。
-- **环境验证式自进化**：`sojourner evolve` 自动「合成任务 → 回放验证 → 累积 SFT → 训练 → 评测 → 达标才晋升」，全程只用本机，失败自动回滚。
+- **环境验证式自进化**：`sojourner evolve` 自动「合成任务 → 回放验证 → 累积 SFT → 训练 → 评测 → 达标才晋升」，全程只用本机，失败自动回滚；`--endless` 无限模式带课程定向、停滞保护与优雅停止。
 - **真实的 SFT 流水线**：运行轨迹 → `{"messages": [...]}` 数据集 → LoRA/QLoRA 训练 → 合并权重。
 - **DeepSeek 原生工具协议**：`native_format.py` 统一训练渲染与本地推理解析，绕开原版聊天模板的缺陷。
 - **免费开源下载与跨设备本地部署**：网页端「⬇ 下载 / 部署」提供完整源码包、Windows/macOS/Linux/Android(Termux)/iOS 一键启动脚本、MIT 底座下载器与本地模型权重流式打包；手机/平板同一 Wi-Fi 访问或 PWA 安装即可无限使用。
@@ -127,7 +127,7 @@ sojourner/
 ├── scripts/
 │   └── publish_github.py # 一键创建公开 GitHub 仓库并推送（需自己的 token）
 ├── evolution/           # 自进化状态、逐轮历史与产物（git 忽略）
-├── tests/                # 110 项离线单测（脚本化假模型，无需 API / GPU）
+├── tests/                # 117 项离线单测（脚本化假模型，无需 API / GPU）
 ├── MODEL_CARD.md         # Sojourner-1.5B 模型卡
 ├── CONTRIBUTING.md       # 贡献指南
 ├── pyproject.toml        # 可安装包定义（core 零依赖，train 为可选依赖组）
@@ -159,7 +159,7 @@ sojourner web --port 8766            # 或 python -m sojourner.web.server
 
 **隐私与安全**：前端零外部请求（无 CDN、无统计脚本），HTTP 响应带 CSP / `nosniff` / `no-referrer` / `X-Frame-Options`；同源策略拒绝跨源读取或篡改本地会话与自进化任务（不发送 CORS 通配符，校验 `Origin` / `Sec-Fetch-Site`），兼容 curl 等非浏览器客户端；后端校验 Content-Length、拒绝非标准 JSON 常量、校验会话 ID、消息结构与生成参数，静态资源使用 `is_relative_to` 防止路径穿越；`/api/health` 实时报告本地模型在线状态，状态灯只反映实际生效后端。
 
-**自进化面板**（侧栏「⟳ 自进化」）：把 `sojourner evolve` 引擎直接接入网页——查看轮次/通过率/已验证轨迹/晋升决策与历史，执行「干跑校验」「测量基线」「运行一轮」，并通过 SSE 实时查看日志、随时停止；可配置每轮合成数、评测样本数、评测/训练步数上限与训练设备，参数保存在浏览器并受服务端边界钳制。任务复用同一 CLI 与晋升门，全程本地、不调用外部模型或平台 token。端点：`GET /api/evolution`、`POST /api/evolution`、`GET /api/evolution/jobs/<id>`、`POST /api/evolution/jobs/<id>/cancel`、`GET /api/evolution/stream?job=<id>`。
+**自进化面板**（侧栏「⟳ 自进化」）：把 `sojourner evolve` 引擎直接接入网页——查看轮次/通过率/已验证轨迹/晋升决策与历史，执行「干跑校验」「测量基线」「运行一轮」与「∞ 无限进化」（连续循环、按历史通过率定向生成、停滞自动停止、优雅 STOP），并通过 SSE 实时查看日志、随时停止；可配置每轮合成数、评测样本数、评测/训练步数上限、停滞轮数与训练设备，参数保存在浏览器并受服务端边界钳制。任务复用同一 CLI 与晋升门，全程本地、不调用外部模型或平台 token。端点：`GET /api/evolution`、`POST /api/evolution`、`GET /api/evolution/jobs/<id>`、`POST /api/evolution/jobs/<id>/cancel`、`GET /api/evolution/stream?job=<id>`。
 
 安全默认：回环地址（`127.0.0.1`）默认允许执行；公开部署（`HOST=0.0.0.0`）默认禁用训练执行，需显式设置 `SOJOURNER_EVOLUTION=1` 才开启。完整轮次需要本机 GPU 与 3.4GB 合并权重（GTX 1060 实测约 8 分钟），无 GPU 环境建议使用干跑校验。
 
@@ -319,7 +319,21 @@ sojourner evolve --cycles 0 --eval-baseline --eval-limit 2 --eval-max-steps 4
 
 # 额外把当前最好模型的真实 rollout 也纳入数据（慢，默认关闭）
 sojourner evolve --cycles 1 --self-play --self-play-attempts 1
+
+# 无限进化：连续循环，直到停滞或手动停止
+python -m sojourner.cli evolve --endless --stall-limit 3 \
+  --eval-baseline --per-cycle 12 --max-steps 12 --eval-limit 2 --eval-max-steps 4
+# 停止：mkdir 无需，写入 evolution/STOP 文件即可优雅暂停（当前轮跑完后停下），
+# 网页端「■ 停止」按钮会自动完成这一步；再次启动会清除残留 STOP 继续。
 ```
+
+**无限进化模式**（`--endless` / 网页端「∞ 无限进化」按钮）：
+
+- 连续循环「合成 → 验证 → 训练 → 评测 → 晋升」，每轮自动读取最近历史里各任务族的合成通过率，
+  生成「课程权重」（通过率高的任务族多产数据，失败多的降权但保留探索），让进化有方向而非盲目随机。
+- 三重安全阀：**停滞保护**（连续 `--stall-limit` 轮无晋升自动停止，默认 3）、**STOP 文件优雅停止**
+  （当前轮跑完才停，状态始终一致）、**晋升门**（每轮仍只有严格改善才替换 best 模型，失败自动回滚）。
+- 网页端面板提供「∞ 无限进化」按钮、停滞轮数参数与实时日志，公开部署仍默认禁用执行（`SOJOURNER_EVOLUTION=1` 才开启）。
 
 产物：`evolution/state.json`（当前 best 指针与分数）、`evolution/history.jsonl`（逐轮决策、可追溯）、
 `evolution/cycle_NNN/`（合成任务及验证报告、本轮 `sft.jsonl`、训练/评测日志与候选权重）。

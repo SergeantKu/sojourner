@@ -33,10 +33,36 @@ class SynthesisTests(unittest.TestCase):
         self.assertEqual(len({s.id for s in a}), 6)
         self.assertTrue(all(s.checks and s.actions for s in a))
 
-    def test_family_rotation(self):
-        specs = generate_specs(7, 6)
-        self.assertEqual([s.id.split("_")[0] for s in specs],
-                         ["cli", "unittest", "data", "cli", "unittest", "data"])
+    def test_builder_weighting_and_curriculum(self):
+        from collections import Counter
+        specs = generate_specs(7, 120)
+        self.assertEqual({s.builder for s in specs}, {"cli", "unittest", "data"})
+        weighted = generate_specs(7, 30, weights={"cli": 9, "unittest": 1, "data": 1})
+        counts = Counter(s.builder for s in weighted)
+        self.assertGreater(counts["cli"], counts["unittest"] + counts["data"])
+        self.assertEqual({s.builder for s in generate_specs(7, 5, weights={"data": 1})}, {"data"})
+        # zero / missing weights fall back to the uniform mix
+        self.assertEqual({s.builder for s in generate_specs(7, 120, weights={})},
+                         {"cli", "unittest", "data"})
+
+    def test_curriculum_reads_recent_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sd = Path(tmp)
+            (sd / "history.jsonl").write_text(
+                json.dumps({"mode": "full", "synthesis": {"per_builder": {
+                    "cli": {"generated": 4, "verified": 4},
+                    "data": {"generated": 2, "verified": 0}}}}) + "\n" +
+                json.dumps({"mode": "verify-only", "synthesis": {"per_builder": {
+                    "cli": {"generated": 9, "verified": 9}}}}) + "\n" +
+                json.dumps({"mode": "full", "synthesis": {"per_builder": {
+                    "cli": {"generated": 4, "verified": 2},
+                    "unittest": {"generated": 2, "verified": 1}}}}) + "\n",
+                encoding="utf-8")
+            from sojourner.evolution import curriculum
+            weights = curriculum(sd)
+            self.assertEqual(weights, {"cli": 1.15, "data": 0.4, "unittest": 0.9})
+            empty = curriculum(Path(tmp) / "none")
+            self.assertIsNone(empty)
 
 
 class VerificationTests(unittest.TestCase):
@@ -181,6 +207,84 @@ class DryRunTests(unittest.TestCase):
             self.assertEqual(len(history), 2)
             self.assertEqual(load_state(root / "state" / "state.json", "x")["cycles"], 0)
             self.assertTrue((root / "state" / "cycle_001" / "sft.jsonl").is_file())
+
+
+class EndlessEvolutionTests(unittest.TestCase):
+    """Infinite-loop behaviour: steering, stall guard and the STOP file."""
+
+    @staticmethod
+    def _config(root: Path, **kw) -> EvolutionConfig:
+        return EvolutionConfig(root=root, state_dir=str(root / "state"), quiet=True, **kw)
+
+    def test_stall_limit_stops_endless_run(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = self._config(root, endless=True, stall_limit=3)
+            cycles = []
+
+            def fake_run(cfg, cycle, state, weights=None):
+                cycles.append(cycle)
+                return {"cycle": cycle, "decision": {"promoted": False, "reason": "no gain"}}
+
+            with mock.patch.object(evolve.__module__ and __import__(evolve.__module__,
+                                   fromlist=["run_cycle"]), "run_cycle", fake_run):
+                entries = evolve(config)
+        self.assertEqual(cycles, [1, 2, 3])
+        self.assertEqual(len(entries), 3)
+
+    def test_stop_file_halts_between_cycles(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_dir = root / "state"
+            config = self._config(root, endless=True, stall_limit=0)
+            state_dir.mkdir()
+            seen = []
+
+            def fake_run(cfg, cycle, state, weights=None):
+                seen.append(cycle)
+                if len(seen) == 2:  # the user presses stop during cycle 2
+                    (state_dir / "STOP").write_text("now", encoding="utf-8")
+                return {"cycle": cycle, "decision": {"promoted": True}}
+
+            with mock.patch.object(__import__(evolve.__module__, fromlist=["run_cycle"]),
+                                   "run_cycle", fake_run):
+                entries = evolve(config)
+                self.assertFalse((state_dir / "STOP").exists())
+        self.assertEqual(seen, [1, 2])
+        self.assertEqual(len(entries), 2)
+
+    def test_endless_passes_curriculum_weights(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = self._config(root, endless=True, stall_limit=1, per_cycle=1)
+            received = []
+
+            def fake_run(cfg, cycle, state, weights=None):
+                received.append(weights)
+                return {"cycle": cycle, "decision": {"promoted": False}}
+
+            with mock.patch.object(__import__(evolve.__module__, fromlist=["run_cycle"]),
+                                   "run_cycle", fake_run):
+                evolve(config)
+        # weights may be None (no history yet) or a dict; never a crash
+        self.assertEqual(len(received), 1)
+
+    def test_dry_run_still_stops_after_cycles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "data").mkdir()
+            (root / "data" / "sft.jsonl").write_text(
+                json.dumps({"messages": [{"role": "user", "content": "seed"}]}) + "\n",
+                encoding="utf-8")
+            config = self._config(root, cycles=3, dry_run=True, per_cycle=1)
+            entries = evolve(config)
+            self.assertEqual([e["cycle"] for e in entries], [1, 2, 3])
+            per = entries[0]["synthesis"]["per_builder"]
+            self.assertEqual(sum(v["generated"] for v in per.values()), 1)
+            self.assertTrue(all(v["verified"] == v["generated"] for v in per.values()))
 
 
 if __name__ == "__main__":

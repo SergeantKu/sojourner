@@ -18,7 +18,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 MAX_LOG_LINES = 200
-MODES = frozenset(("dry-run", "baseline", "full"))
+MODES = frozenset(("dry-run", "baseline", "full", "endless"))
+STOP_FILE = "STOP"
 
 
 def _jsonl(path: Path) -> list[dict]:
@@ -116,19 +117,24 @@ class EvolutionManager:
                     "--eval-limit", str(max(1, min(8, int(opts.get("eval_limit", 2))))),
                     "--eval-max-steps", str(max(1, min(32, int(opts.get("eval_max_steps", 4)))))]
         else:
-            cmd += ["--cycles", "1", "--eval-baseline",
-                    "--max-steps", str(max(1, min(100, int(opts.get("max_steps", 12))))),
-                    "--max-len", "1024", "--grad-accum", "2",
-                    "--eval-limit", str(max(1, min(8, int(opts.get("eval_limit", 2))))),
-                    "--eval-max-steps", str(max(1, min(32, int(opts.get("eval_max_steps", 4)))))]
+            full_args = ["--eval-baseline",
+                         "--max-steps", str(max(1, min(100, int(opts.get("max_steps", 12))))),
+                         "--max-len", "1024", "--grad-accum", "2",
+                         "--eval-limit", str(max(1, min(8, int(opts.get("eval_limit", 2))))),
+                         "--eval-max-steps", str(max(1, min(32, int(opts.get("eval_max_steps", 4)))))]
             if opts.get("device") == "cpu":
-                cmd += ["--device", "cpu"]
+                full_args += ["--device", "cpu"]
+            if mode == "endless":
+                cmd += ["--endless", "--stall-limit",
+                        str(max(1, min(10, int(opts.get("stall_limit", 3)))))] + full_args
+            else:
+                cmd += ["--cycles", "1"] + full_args
         return cmd
 
     def start(self, payload: dict) -> dict:
         mode = str(payload.get("mode") or "dry-run")
         if mode not in MODES:
-            raise ValueError("mode must be dry-run, baseline or full")
+            raise ValueError("mode must be dry-run, baseline, full or endless")
         if not self.enabled:
             raise PermissionError("自进化执行未启用：在公开部署时请设置 SOJOURNER_EVOLUTION=1，或在本地回环地址运行")
         with self._lock:
@@ -141,6 +147,13 @@ class EvolutionManager:
                 "exit_code": None, "lines": [], "command": None, "result": None,
             }
             self.jobs[jid] = job
+
+        # A stale STOP file (e.g. after a killed endless run) must not abort the new run.
+        if mode == "endless":
+            try:
+                (self.state_dir() / STOP_FILE).unlink(missing_ok=True)
+            except OSError:
+                pass
 
         try:
             cmd = self._command(mode, payload)
@@ -205,11 +218,29 @@ class EvolutionManager:
                 return dict(job)
             job["status"] = "cancelled"
             proc = self._proc
-        if proc and proc.poll() is None:
-            proc.terminate()
+        if proc is None or proc.poll() is not None:
+            return dict(job)
+        if job["mode"] == "endless":
+            # Graceful stop: the endless loop checks a STOP file between cycles so
+            # the current cycle finishes cleanly and state stays consistent.
             try:
-                proc.wait(timeout=4)
+                self.state_dir().mkdir(parents=True, exist_ok=True)
+                (self.state_dir() / STOP_FILE).write_text(
+                    time.strftime("%Y-%m-%dT%H:%M:%S"), encoding="utf-8")
+                self._append(jid, "[runner] STOP file written; the loop will halt after the current cycle")
+            except OSError as exc:
+                self._append(jid, f"[runner] could not write STOP file: {exc}")
+            try:
+                proc.wait(timeout=5)
+                return dict(job)
             except subprocess.TimeoutExpired:
-                proc.kill()
+                # Still mid-cycle (training/eval can take minutes): let it stop itself.
+                self._append(jid, "[runner] graceful stop requested; it will take effect at the next cycle boundary")
+                return dict(job)
+        proc.terminate()
+        try:
+            proc.wait(timeout=4)
+        except subprocess.TimeoutExpired:
+            proc.kill()
         self._append(jid, "[runner] cancelled by user")
         return dict(job)

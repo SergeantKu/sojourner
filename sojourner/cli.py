@@ -131,6 +131,7 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
         eval_max_steps=args.eval_max_steps, samples=args.samples, device=args.device,
         self_play=args.self_play, self_play_attempts=args.self_play_attempts,
         eval_baseline=args.eval_baseline, min_delta=args.min_delta, quiet=args.quiet,
+        endless=args.endless, stall_limit=args.stall_limit,
     )
     entries = evolve(config)
     # --cycles 0 --eval-baseline is a valid baseline-only operation with no cycle entries.
@@ -233,6 +234,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="measure the current best model on the held-out subset before the first cycle")
     evolve.add_argument("--min-delta", type=float, default=0.0,
                         help="minimum pass-rate gain required before promotion")
+    evolve.add_argument("--endless", action="store_true",
+                        help="keep cycling until a STOP file appears or the stall limit hits")
+    evolve.add_argument("--stall-limit", type=int, default=3,
+                        help="stop endless evolution after N consecutive cycles without promotion (0 = never)")
     evolve.add_argument("--quiet", action="store_true")
     evolve.set_defaults(func=_cmd_evolve)
     return parser
