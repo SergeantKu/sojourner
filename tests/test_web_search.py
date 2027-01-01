@@ -81,5 +81,58 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(web_search.format_context({"results": []}), "")
 
 
+class CombinedSearchTests(unittest.TestCase):
+    """Deep-think + web-search: query planning and multi-round merging."""
+    def test_derive_queries_chinese(self):
+        q = "2026 年最流行的本地 AI 模型有哪些？"
+        queries = web_search.derive_queries(q)
+        self.assertGreaterEqual(len(queries), 2)
+        self.assertEqual(queries[0], q)
+        self.assertEqual(len(queries), len(set(queries)))
+        self.assertTrue(all(0 < len(x) <= web_search.MAX_QUERY for x in queries))
+        self.assertIn("最新", " ".join(queries))
+
+    def test_derive_queries_english_and_caps(self):
+        queries = web_search.derive_queries("what is sojourner")
+        self.assertEqual(len(queries), 3)
+        self.assertTrue(any(x.endswith("overview") for x in queries))
+        self.assertTrue(any(x.endswith("latest") for x in queries))
+        self.assertEqual(web_search.derive_queries(""), [])
+        self.assertEqual(len(web_search.derive_queries("本地 AI", max_queries=1)), 1)
+        self.assertLessEqual(len(web_search.derive_queries("本地 AI", max_queries=99)),
+                            web_search.MAX_ROUNDS)
+
+    def test_search_many_merges_and_deduplicates(self):
+        from unittest import mock
+        def fake(q, limit=5, fetcher=None):
+            return {"query": q, "provider": "bing", "error": None,
+                    "results": [{"title": "Shared", "url": "https://a.example", "snippet": ""},
+                                {"title": q, "url": "https://b.example/" + q[:4], "snippet": ""}]}
+        with mock.patch.object(web_search, "search", fake):
+            out = web_search.search_many(["q1", "q2", "q3"])
+        self.assertEqual(out["rounds"], 3)
+        self.assertEqual(out["queries"], ["q1", "q2", "q3"])
+        urls = [r["url"] for r in out["results"]]
+        self.assertEqual(len(urls), len(set(urls)))
+        self.assertEqual(urls.count("https://a.example"), 1)
+        self.assertLessEqual(len(out["results"]), web_search.MAX_COMBINED_RESULTS)
+        self.assertIn("bing", out["provider"])
+
+    def test_search_many_empty_and_failures(self):
+        from unittest import mock
+        self.assertEqual(web_search.search_many([])["rounds"], 0)
+        self.assertIn("empty query", web_search.search_many([])["error"])
+        with mock.patch.object(web_search, "search", return_value={
+                "query": "q", "provider": None, "results": [], "error": "全网搜索暂时不可用"}):
+            out = web_search.search_many(["q"])
+        self.assertEqual(out["results"], [])
+        self.assertIsNotNone(out["error"])
+
+    def test_format_context_reports_rounds(self):
+        result = {"query": "q", "provider": "bing", "rounds": 3,
+                  "results": [{"title": "A", "url": "https://a.example", "snippet": "s"}]}
+        self.assertIn("经 3 轮检索", web_search.format_context(result))
+
+
 if __name__ == "__main__":
     unittest.main()

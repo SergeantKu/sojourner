@@ -37,6 +37,28 @@ class SummarizeTests(unittest.TestCase):
         self.assertTrue(any("1.2.3.4" in line for line in todo))
 
 
+class LocalReadinessTests(unittest.TestCase):
+    def test_unready_machine_reports_exact_commands(self):
+        ok, todo = check_domain.local_lines({"platform": False, "cloudflared": False})
+        self.assertEqual(ok, [])
+        self.assertTrue(any("launch --port 8765" in line for line in todo))
+        self.assertTrue(any("cloudflared" in line for line in todo))
+
+    def test_ready_machine_has_no_todos(self):
+        ok, todo = check_domain.local_lines({"platform": True, "cloudflared": True})
+        self.assertEqual(todo, [])
+        self.assertTrue(any("8766" in line for line in ok))
+        self.assertTrue(any("cloudflared-config.yml" in line for line in ok))
+
+    def test_local_readiness_is_read_only(self):
+        from unittest import mock
+        with mock.patch.object(check_domain, "http_check", return_value=(200, "", {})), \
+             mock.patch.object(check_domain.shutil, "which", return_value=None):
+            info = check_domain.local_readiness()
+        self.assertTrue(info["platform"])
+        self.assertFalse(info["cloudflared"])
+
+
 class DeployAssetsTests(unittest.TestCase):
     def test_deploy_configs_ship_with_source(self):
         cloud = (ROOT / "deploy/cloudflared-config.yml").read_text(encoding="utf-8")

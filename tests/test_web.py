@@ -771,6 +771,88 @@ class ChatModesTests(unittest.TestCase):
                  "backend": "local", "deep_think": True}))
         self.assertTrue(captured["payload"]["deep_think"])
 
+    def test_deep_think_web_search_runs_multiple_rounds(self):
+        calls = []
+
+        def fake_many(queries, limit=5, fetcher=None, cap=8):
+            calls.append(queries)
+            return {"query": queries[0], "queries": queries, "rounds": len(queries),
+                    "provider": "bing", "error": None,
+                    "results": [
+                        {"title": "A", "url": "https://a.example", "snippet": "alpha"},
+                        {"title": "B", "url": "https://b.example", "snippet": "beta"}]}
+
+        with self.mock.patch.object(server.web_search, "search_many", fake_many):
+            chunks = list(server.iter_chat_chunks(
+                {"messages": [{"role": "user", "content": "sojourner 是什么"}],
+                 "backend": "demo", "web_search": True, "deep_think": True}))
+        info = chunks[0]["sojourner_search"]
+        self.assertEqual(len(calls), 1)
+        self.assertGreaterEqual(info["rounds"], 2)
+        self.assertEqual(len(info["results"]), 2)
+        self.assertEqual(info["queries"], calls[0])
+        reasoning = "".join((c.get("choices") or [{}])[0].get("delta", {}).get("reasoning_content", "")
+                            for c in chunks)
+        self.assertIn("本地演示推理", reasoning)
+        self.assertIn("检索流程记录", reasoning)
+        self.assertIn("计划检索", reasoning)
+        self.assertTrue(any((c.get("choices") or [{}])[0].get("delta", {}).get("content")
+                            for c in chunks))
+
+    def test_combined_mode_injects_merged_sources_into_upstream(self):
+        captured = {}
+
+        def fake_many(queries, limit=5, fetcher=None, cap=8):
+            return {"query": queries[0], "queries": queries, "rounds": 3,
+                    "provider": "bing", "error": None,
+                    "results": [{"title": f"T{i}", "url": f"https://x.example/{i}",
+                                 "snippet": "s"} for i in range(1, 4)]}
+
+        def fake_upstream(base_url, api_key, payload):
+            captured["payload"] = payload
+            return ChatModesTests.FakeResp(json.dumps({
+                "choices": [{"message": {"content": "答案 [1][3]",
+                                         "reasoning_content": "模型本地分析"}}]}).encode())
+
+        with self.mock.patch.object(server.web_search, "search_many", fake_many), \
+             self.mock.patch.object(server, "_upstream_call", fake_upstream):
+            chunks = list(server.iter_chat_chunks(
+                {"messages": [{"role": "user", "content": "sojourner 是什么"}],
+                 "backend": "custom", "api_base": "http://127.0.0.1:9/v1",
+                 "web_search": True, "deep_think": True}))
+        text = captured["payload"]["messages"][-1]["content"]
+        self.assertIn("[3] T3", text)
+        self.assertIn("经 3 轮检索", text)
+        reasoning = "".join((c.get("choices") or [{}])[0].get("delta", {}).get("reasoning_content", "")
+                            for c in chunks)
+        self.assertIn("检索流程记录", reasoning)
+        self.assertIn("模型本地分析", reasoning)
+        self.assertLess(reasoning.index("检索流程记录"), reasoning.index("模型本地分析"))
+
+    def test_combined_mode_appends_labelled_citations_when_model_omits_them(self):
+        def fake_many(queries, limit=5, fetcher=None, cap=8):
+            return {"query": queries[0], "queries": queries, "rounds": 2,
+                    "provider": "bing", "error": None,
+                    "results": [{"title": "A", "url": "https://a.example", "snippet": ""},
+                                {"title": "B", "url": "https://b.example", "snippet": ""}]}
+        def fake_upstream(base_url, api_key, payload):
+            return ChatModesTests.FakeResp(json.dumps({
+                "choices": [{"message": {"content": "没有角标的回答"}}]}).encode())
+        with self.mock.patch.object(server.web_search, "search_many", fake_many), \
+             self.mock.patch.object(server, "_upstream_call", fake_upstream):
+            chunks = list(server.iter_chat_chunks(
+                {"messages": [{"role": "user", "content": "sojourner 是什么"}],
+                 "backend": "custom", "api_base": "http://127.0.0.1:9/v1",
+                 "web_search": True, "deep_think": True}))
+        content = "".join((c.get("choices") or [{}])[0].get("delta", {}).get("content", "")
+                          for c in chunks)
+        self.assertIn("没有角标的回答", content)
+        self.assertIn("平台根据联网检索结果自动附上", content)
+        self.assertIn("[2] B — https://b.example", content)
+        self.assertEqual(server._citation_footer({"results": [{"title": "A", "url": "u"}]},
+                                                 "答案 [1]"), "")
+        self.assertEqual(server._citation_footer(None, "答案"), "")
+
     def test_search_api_endpoints(self):
         from unittest import mock
         fake = {"query": "q", "provider": "bing", "results": [], "error": None}

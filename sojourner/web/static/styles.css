@@ -406,3 +406,6 @@ kbd { font: 10px/1 ui-monospace, Consolas, monospace; color: var(--muted);
 .sources-box a { color: var(--accent-2); text-decoration: none; }
 .sources-box a:hover { text-decoration: underline; }
 .sources-box li span { display: block; opacity: .8; }
+.search-queries { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 10px 8px; }
+.search-queries span { font-size: 11px; color: var(--muted); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; }

@@ -321,7 +321,10 @@
     const s = m.sources;
     if (!s?.results?.length) return '';
     const items = s.results.map((r, i) => `<li><a href="${esc(r.url)}" target="_blank" rel="noopener">[${i + 1}] ${esc(r.title)}</a><span>${esc((r.snippet || '').slice(0, 110))}</span></li>`).join('');
-    return `<details class="sources-box" open><summary>⌕ 联网搜索 · ${s.results.length} 条来源${s.provider ? '（' + esc(s.provider) + '）' : ''}</summary><ol>${items}</ol></details>`;
+    const rounds = s.rounds ? ` · ${s.rounds} 轮检索` : '';
+    const queries = (s.queries || []).length
+      ? `<div class="search-queries">${s.queries.map(q => `<span>⌕ ${esc(q)}</span>`).join('')}</div>` : '';
+    return `<details class="sources-box" open><summary>⌕ 联网搜索 · ${s.results.length} 条来源${rounds}${s.provider ? '（' + esc(s.provider) + '）' : ''}</summary>${queries}<ol>${items}</ol></details>`;
   }
 
   function renderMessage(m) {

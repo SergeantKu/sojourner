@@ -14,11 +14,12 @@ canonical、PWA manifest、下载接口 `domain` 字段、README、测试）。*
 ## 第 0 步：随时自检
 
 ```bash
-python scripts/check_domain.py                 # 检查 DNS / HTTPS / 页面 / 安全头
+python scripts/check_domain.py                 # 检查本机就绪 / DNS / HTTPS / 页面 / 安全头
 python scripts/check_domain.py --domain sojourner-ai.com --expect-a <IP>
 ```
 
-脚本不会修改任何东西，只报告「缺什么、下一步做什么」。
+脚本不会修改任何东西，只报告「缺什么、下一步做什么」；其中「本机就绪」段会只读探测
+`127.0.0.1:8766` 完整平台是否在跑、以及 `cloudflared` 是否已安装，并给出可直接复制的启动命令。
 
 ---
 

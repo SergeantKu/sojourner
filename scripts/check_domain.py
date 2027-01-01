@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import socket
 import ssl
 import sys
@@ -18,6 +19,7 @@ import urllib.parse
 import urllib.request
 
 DEFAULT_DOMAIN = "sojourner-ai.com"
+LOCAL_PORT = 8766
 DNS_HTTP = "http://119.29.29.29/d?dn={name}&type={rtype}"
 DOH = "https://dns.google/resolve?name={name}&type={rtype}"
 
@@ -73,6 +75,27 @@ def http_check(url: str, timeout: float = 10.0) -> tuple[int | None, str, dict]:
         return None, str(exc), {}
 
 
+def local_readiness(port: int = LOCAL_PORT, timeout: float = 2.0) -> dict:
+    """Read-only check of the local platform and tunnel tooling. Starts nothing."""
+    status, _, _ = http_check(f"http://127.0.0.1:{port}/", timeout=timeout)
+    return {"platform": status == 200, "platform_status": status,
+            "cloudflared": shutil.which("cloudflared") is not None}
+
+
+def local_lines(info: dict) -> tuple[list[str], list[str]]:
+    """Return (ok_lines, todo_lines) for the local half of go-live readiness."""
+    ok, todo = [], []
+    if info.get("platform"):
+        ok.append(f"本机完整平台 127.0.0.1:{LOCAL_PORT} 正在运行")
+    else:
+        todo.append("本机完整平台未运行：python -m sojourner.cli launch --port 8765（一键同时启动 8765/8766）")
+    if info.get("cloudflared"):
+        ok.append("cloudflared 已安装：cloudflared tunnel --config deploy/cloudflared-config.yml run")
+    else:
+        todo.append("未检测到 cloudflared：安装后按 docs/CUSTOM_DOMAIN.md 路线 A 创建隧道并启动")
+    return ok, todo
+
+
 def summarize(domain: str, a: list[str], cname: list[str], ns: list[str],
               status: int | None, body: str, headers: dict, expect_a: str = "") -> tuple[list[str], list[str]]:
     """Return (ok_lines, todo_lines). Pure function, easy to test offline."""
@@ -122,6 +145,9 @@ def main(argv: list[str] | None = None) -> int:
     ns = dns_query(domain, "NS")
     status, body, headers = http_check(f"https://{domain}/")
     ok, todo = summarize(domain, a, cname, ns, status, body, headers, args.expect_a)
+    lok, ltodo = local_lines(local_readiness())
+    ok = lok + ok
+    todo = ltodo + todo
 
     print(f"\n=== {domain} 上线自检 ===")
     for line in ok:

@@ -27,6 +27,8 @@ TIMEOUT = 8
 MAX_RESULTS = 5
 MAX_QUERY = 300
 MAX_SNIPPET = 400
+MAX_COMBINED_RESULTS = 8
+MAX_ROUNDS = 3
 
 _TAG_RE = re.compile(r"<[^>]+>")
 _ITEM_RE = re.compile(r"<item>(.*?)</item>", re.S | re.I)
@@ -137,13 +139,113 @@ def search(query: str, limit: int = MAX_RESULTS, fetcher=None) -> dict:
             "error": "全网搜索暂时不可用（" + "; ".join(errors[:3]) + "）"}
 
 
-def format_context(result: dict) -> str:
-    """Render search results as a citable context block for the model."""
+_QUESTION_WORDS = (
+    "请问", "麻烦", "帮我", "能不能", "可不可以", "是否", "如何", "为什么",
+    "是什么", "怎么回事", "怎么", "怎样", "哪些", "哪个", "多少", "请",
+    "吗", "呢", "吧", "啊", "呀",
+)
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+
+
+def _core_phrase(question: str) -> str:
+    """Strip question particles to get a search-friendly keyword phrase."""
+    core = str(question or "")
+    for word in _QUESTION_WORDS:
+        core = core.replace(word, " ")
+    core = re.sub(r"[^\w\u4e00-\u9fff]+", " ", core)
+    return " ".join(core.split()).strip()[:MAX_QUERY]
+
+
+def derive_queries(question: str, max_queries: int = MAX_ROUNDS) -> list[str]:
+    """Expand one question into a few complementary, deterministic searches.
+
+    Pure local text heuristics: no LLM, no API key, reproducible. This is what
+    turns "deep thinking + web search" into one pipeline (reason over several
+    retrieval rounds) instead of two independent switches.
+    """
+    q = str(question or "").strip()[:MAX_QUERY]
+    if not q:
+        return []
+    core = _core_phrase(q) or q
+    if _CJK_RE.search(q):
+        variants = (q, core + " 最新", core + " 是什么 介绍")
+    else:
+        variants = (q, core + " overview", core + " latest")
+    max_queries = max(1, min(int(max_queries or MAX_ROUNDS), MAX_ROUNDS))
+    out: list[str] = []
+    for candidate in variants:
+        candidate = candidate.strip()[:MAX_QUERY]
+        if candidate and candidate not in out:
+            out.append(candidate)
+        if len(out) >= max_queries:
+            break
+    return out
+
+
+def search_many(queries: list[str], limit: int = MAX_RESULTS, fetcher=None,
+                cap: int = MAX_COMBINED_RESULTS) -> dict:
+    """Run several complementary searches and merge deduplicated sources.
+
+    Returns the same shape as :func:`search` plus ``queries`` / ``rounds`` so
+    the UI can show how many retrieval rounds the thinking process performed.
+    Never raises on network failures.
+    """
+    clean = []
+    for q in queries or []:
+        q = str(q or "").strip()[:MAX_QUERY]
+        if q and q not in clean:
+            clean.append(q)
+    clean = clean[:MAX_ROUNDS]
+    if not clean:
+        return {"query": "", "queries": [], "rounds": 0, "results": [],
+                "provider": None, "error": "empty query"}
+    seen: set[str] = set()
+    merged: list[dict] = []
+    providers: list[str] = []
+    errors: list[str] = []
+    rounds = 0
+    cap = max(1, min(int(cap or MAX_COMBINED_RESULTS), MAX_COMBINED_RESULTS))
+    for q in clean:
+        rounds += 1
+        one = search(q, limit=limit, fetcher=fetcher)
+        if one.get("provider") and one["provider"] not in providers:
+            providers.append(one["provider"])
+        if one.get("error"):
+            errors.append(f"{q[:24]}: {one['error']}")
+        for item in one.get("results") or []:
+            key = (item.get("url") or "").strip() or (item.get("title") or "").strip()
+            if key and key not in seen:
+                seen.add(key)
+                merged.append(item)
+        if len(merged) >= cap:
+            break
+    return {
+        "query": clean[0], "queries": clean, "rounds": rounds,
+        "results": merged[:cap], "provider": ", ".join(providers) or None,
+        "error": ("; ".join(errors)[:300] or None) if not merged else None,
+    }
+
+
+def format_context(result: dict, compact: bool = False) -> str:
+    """Render search results as a citable context block for the model.
+
+    ``compact`` is used for the combined deep-think mode: 1.5B checkpoints tend
+    to echo long, URL-heavy blocks verbatim, so multi-round results are reduced
+    to one short line per source. URLs stay in the UI source panel instead.
+    """
     items = result.get("results") or []
     if not items:
         return ""
-    lines = [f"以下是关于「{result.get('query', '')}」的全网搜索结果（来源：{result.get('provider')}）。",
-             "回答时请结合这些资料，用 [1]、[2] 等编号标注引用来源；若资料不足请如实说明。", ""]
+    rounds = result.get("rounds")
+    scope = f"（经 {rounds} 轮检索，来源：{result.get('provider')}）" if rounds else f"（来源：{result.get('provider')}）"
+    head = f"以下是关于「{result.get('query', '')}」的全网搜索结果{scope}。"
+    if compact:
+        lines = [head, "请直接回答用户的问题并用 [1] 等编号标注引用；资料不足请如实说明，不要复述资料原文。", ""]
+        for i, item in enumerate(items, 1):
+            snippet = (item.get("snippet") or "（无摘要）")[:120]
+            lines.append(f"[{i}] {item['title']}：{snippet}")
+        return "\n".join(lines)
+    lines = [head, "回答时请结合这些资料，用 [1]、[2] 等编号标注引用来源；若资料不足请如实说明。", ""]
     for i, item in enumerate(items, 1):
         lines.append(f"[{i}] {item['title']}\n    网址: {item['url']}\n    摘要: {item.get('snippet') or '（无摘要）'}")
     return "\n".join(lines)
