@@ -94,6 +94,39 @@ class SourceBundleTests(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 downloads.resolve_download("sojourner-1.5b-merged.zip", root, cache)
 
+    def test_offline_sync_skipped_without_a_real_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".git").mkdir()
+            (root / ".git" / "config").write_text("not a real repo", encoding="utf-8")
+            cache = root / "cache"
+            self.assertIsNone(downloads._sync_zip(root, cache))
+            data = downloads.catalog(root, cache_dir=cache)
+            self.assertNotIn(downloads.SYNC_NAME, [i["name"] for i in data["items"]])
+            with self.assertRaises(FileNotFoundError):
+                downloads.resolve_download(downloads.SYNC_NAME, root, cache)
+
+    def test_offline_sync_bundle_contains_history_and_pending_patch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp)
+            path = downloads._sync_zip(downloads.ROOT, cache)
+            self.assertIsNotNone(path)
+            with zipfile.ZipFile(path) as zf:
+                names = zf.namelist()
+                for required in ("sojourner-main.bundle", "sojourner-updates.patch",
+                                 "commits.txt", "SYNC.md"):
+                    self.assertIn(required, names)
+                self.assertTrue(zf.read("sojourner-main.bundle").startswith(b"# v2 git bundle"))
+                self.assertTrue(zf.read("sojourner-updates.patch"))
+                self.assertIn(b"git clone", zf.read("SYNC.md"))
+            ctype, resolved = downloads.resolve_download(downloads.SYNC_NAME, downloads.ROOT, cache)
+            self.assertEqual(ctype, "application/zip")
+            self.assertEqual(resolved, path)
+            data = downloads.catalog(downloads.ROOT, cache_dir=cache)
+            sync = [i for i in data["items"] if i["kind"] == "sync"]
+            self.assertEqual(len(sync), 1)
+            self.assertEqual(sync[0]["sha256"], downloads._sha256_file(path))
+
     def test_private_lan_ip_filter(self):
         self.assertEqual(downloads._private_lan_ip("192.168.1.20"), "192.168.1.20")
         self.assertEqual(downloads._private_lan_ip("10.0.0.5"), "10.0.0.5")

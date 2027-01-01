@@ -12,6 +12,7 @@ import io
 import os
 import socket
 import struct
+import subprocess
 import threading
 import time
 import urllib.parse
@@ -48,6 +49,7 @@ SCRIPT_NAMES = frozenset((
     "start-windows.bat", "start-macos.sh", "start-linux.sh", "start-termux.sh",
     "start-ios.sh", "fetch-model.py",
 ))
+SYNC_NAME = "sojourner-git-sync.zip"
 
 _CACHE_DIR = ROOT / "sojourner/web/data/downloads"
 _CACHE_LOCK = threading.Lock()
@@ -267,6 +269,89 @@ def _script_path(name: str, cache_dir: Path | None = None) -> Path:
 
 
 # ---------------------------------------------------------------------------
+# Offline git sync: lets anyone obtain the newest commits without a GitHub token
+# ---------------------------------------------------------------------------
+
+def _git(root: Path, *args: str) -> bytes | None:
+    """Run a read-only git command; return stdout or None on any failure."""
+    try:
+        cp = subprocess.run(["git", *args], cwd=root, capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return cp.stdout if cp.returncode == 0 else None
+
+
+SYNC_README = """# Sojourner 离线同步包
+
+本包用于在无法登录 GitHub / 没有推送凭据时，仍然可以取得并同步最新提交。
+不含任何凭据、私人会话或模型权重。
+
+包含：
+- `sojourner-main.bundle`：完整 Git 历史（可用 `git clone` / `git fetch` 导入）
+- `sojourner-updates.patch`：相对 `origin/main` 的未推送提交补丁
+- `commits.txt`：本包覆盖的提交清单
+
+用法 A（推荐，保留完整历史）：
+    git clone sojourner-main.bundle sojourner-sync
+    cd sojourner-sync
+    git remote set-url origin https://github.com/SergeantKu/sojourner.git
+    git push origin main            # 由仓库所有者执行，需自己的凭据
+
+用法 B（把补丁应用到已有克隆）：
+    cd sojourner
+    git am sojourner-updates.patch   # 或 git apply --check 先预览
+
+用法 C（已有克隆直接增量拉取）：
+    git fetch sojourner-main.bundle main
+    git merge --ff-only FETCH_HEAD
+
+MIT 许可，永久免费、零平台 token。
+"""
+
+
+def _sync_zip(root: Path = ROOT, cache_dir: Path | None = None) -> Path | None:
+    """Bundle full git history + pending patches; None outside a real checkout."""
+    root = Path(root)
+    if not (root / ".git").exists():
+        return None
+    cache = Path(cache_dir) if cache_dir else _cache_dir()
+    cache.mkdir(parents=True, exist_ok=True)
+    target = cache / SYNC_NAME
+    marker = cache / (SYNC_NAME + ".head")
+    head = _git(root, "rev-parse", "HEAD")
+    if head is None:
+        return None
+    head_sha = head.decode("utf-8", "replace").strip()
+    if head_sha and target.is_file() and marker.is_file() \
+            and marker.read_text(encoding="utf-8", errors="replace").strip() == head_sha:
+        return target
+
+    tmp_bundle = cache / (SYNC_NAME + ".bundle.tmp")
+    try:
+        if _git(root, "bundle", "create", str(tmp_bundle), "--all") is None:
+            return None
+        bundle = tmp_bundle.read_bytes()
+        patch = _git(root, "format-patch", "--stdout", "origin/main..main") or b""
+        commits = _git(root, "log", "--oneline", "--no-decorate", "--all") or b""
+        tmp = cache / (SYNC_NAME + ".tmp")
+        with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+            zf.writestr("sojourner-main.bundle", bundle)
+            zf.writestr("sojourner-updates.patch", patch)
+            zf.writestr("commits.txt", commits)
+            zf.writestr("SYNC.md", SYNC_README.encode("utf-8"))
+        tmp.replace(target)
+        marker.write_text(head_sha, encoding="utf-8")
+    except OSError:
+        return None
+    finally:
+        try:
+            tmp_bundle.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return target
+
+
+# ---------------------------------------------------------------------------
 # Streaming ZIP for local model directories (no temp copy, constant memory)
 # ---------------------------------------------------------------------------
 
@@ -417,6 +502,10 @@ def catalog(root: Path = ROOT, cache_dir: Path | None = None, refresh_source: bo
         for name, (title, platform, note) in _SCRIPT_META.items():
             path = _script_path(name, cache_dir)
             items.append(_artifact(name, title, platform, "script", path, note))
+        sync = _sync_zip(root, cache_dir)
+        if sync:
+            items.append(_artifact(SYNC_NAME, "Git 离线同步包（完整历史 + 未推送补丁）", "开发者", "sync", sync,
+                                   "无 GitHub 凭据也能取得最新提交：git clone / git fetch bundle 或 git am 补丁"))
         for name in MODEL_DIRS:
             directory = model_dir(name, root)
             if directory and (directory / "config.json").is_file() and (directory / "model.safetensors").is_file():
@@ -437,6 +526,7 @@ def catalog(root: Path = ROOT, cache_dir: Path | None = None, refresh_source: bo
             "电脑、平板、手机在同一 Wi-Fi 下访问电脑的局域网地址即可使用，手机浏览器「添加到主屏幕」后像 App 一样全屏运行。",
             "手机上直接运行 1.5B fp16 权重需要约 4GB 内存与 PyTorch，不推荐；推荐在电脑运行本地模型，手机/平板连接电脑。",
             "无本地模型时可选择「演示模式」或任意 OpenAI 兼容接口；选择本地模型时全程离线，不消耗任何平台 token。",
+            "「Git 离线同步包」含完整提交历史与未推送补丁，无 GitHub 凭据也能同步/推送最新版本。",
         ],
     }
 
@@ -480,6 +570,11 @@ def resolve_download(name: str, root: Path = ROOT,
     if name in SCRIPT_NAMES:
         ctype = "text/plain; charset=utf-8" if name.endswith((".py", ".sh")) else "application/octet-stream"
         return ctype, _script_path(name, cache_dir)
+    if name == SYNC_NAME:
+        path = _sync_zip(root, cache_dir)
+        if path is None:
+            raise FileNotFoundError(name)
+        return "application/zip", path
     if name in MODEL_DIRS:
         directory = model_dir(name, root)
         if directory is None or not ((directory / "config.json").is_file()

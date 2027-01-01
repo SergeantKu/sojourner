@@ -20,7 +20,7 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 
 | 项目状态 | |
 | --- | --- |
-| 离线单测 | 108 项，全部通过（无需 API / GPU） |
+| 离线单测 | 110 项，全部通过（无需 API / GPU） |
 | 作者 | Shaojun Gu |
 | 许可证 | MIT（代码、SFT 数据、适配器权重） |
 | 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，84 步 / 16.8 分钟 |
@@ -127,7 +127,7 @@ sojourner/
 ├── scripts/
 │   └── publish_github.py # 一键创建公开 GitHub 仓库并推送（需自己的 token）
 ├── evolution/           # 自进化状态、逐轮历史与产物（git 忽略）
-├── tests/                # 108 项离线单测（脚本化假模型，无需 API / GPU）
+├── tests/                # 110 项离线单测（脚本化假模型，无需 API / GPU）
 ├── MODEL_CARD.md         # Sojourner-1.5B 模型卡
 ├── CONTRIBUTING.md       # 贡献指南
 ├── pyproject.toml        # 可安装包定义（core 零依赖，train 为可选依赖组）
@@ -182,6 +182,7 @@ sojourner web --port 8766            # 或 python -m sojourner.web.server
 - `GET /downloads/sojourner-0.1.0-source.zip`：完整 MIT 开源包（约 300KB，含源码、训练脚本、网页版、图标、示例数据与全部启动脚本；不含大权重与私人会话记录）。
 - `GET /downloads/start-windows.bat` / `start-macos.sh` / `start-linux.sh` / `start-termux.sh` / `start-ios.sh`：各平台一键启动脚本（默认 `HOST=0.0.0.0`、`PORT=8766`，方便手机/平板连接）。
 - `GET /downloads/fetch-model.py`：纯标准库下载器，从 Hugging Face 拉取 MIT 底座 `DeepSeek-R1-Distill-Qwen-1.5B`（约 3.4GB，支持断点续传）。
+- `GET /downloads/sojourner-git-sync.zip`：仅当运行目录是真实 Git 检出时列出。含完整提交历史 `sojourner-main.bundle`、相对 `origin/main` 的未推送补丁 `sojourner-updates.patch`、`commits.txt` 与 `SYNC.md`；无 GitHub 凭据也能 `git clone` / `git fetch` 或 `git am` 同步最新版本。不含任何凭据、会话或权重。
 - `GET /downloads/sojourner-1.5b-merged.zip` / `deepseek-r1-distill-qwen-1.5b-base.zip`：仅当本机存在对应权重时列出，按需流式打包（ZIP_STORED，常量内存，无临时 3.4GB 副本）；解压后用 `python -m sojourner.cli serve --local-model <目录>` 启动本地推理。所有下载支持 `HEAD` 与文件 `Range` 断点续传，仅允许白名单文件名。
 
 **手机 / 平板使用方式**：
@@ -443,6 +444,16 @@ python scripts/publish_github.py --dry-run  # 仅预览
 ```
 
 脚本会自动把真实的仓库 URL 写入 `pyproject.toml`，token 只通过临时环境变量传给 git，不会写入 `.git/config` 或任何仓库文件。
+
+日常推送只需 `git push origin main`（凭据由 Git Credential Manager 或系统钥匙串提供）。**没有凭据时的离线同步**：在网页端「⬇ 下载 / 部署」下载 `sojourner-git-sync.zip`，按包内 `SYNC.md` 执行：
+
+```bash
+git clone sojourner-main.bundle sojourner-sync   # 得到含最新提交的完整历史
+cd sojourner-sync && git push origin main        # 由仓库所有者用自己的凭据执行
+# 或：git am sojourner-updates.patch           # 把未推送提交应用到已有克隆
+```
+
+该包由 `sojourner/web/downloads.py` 按 HEAD 自动刷新，随源码更新重建，不需要网络或 token。
 
 ## 参与贡献
 
