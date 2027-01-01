@@ -30,6 +30,8 @@
     search: '',
     pendingFiles: [],
     slashIndex: 0,
+    observedBackend: null,
+    localAvailable: false,
   };
 
   // -------------------------------------------------------------------------
@@ -122,15 +124,39 @@
 
   function saveSettings() {
     localStorage.setItem('soj_settings', JSON.stringify(state.settings));
+    state.observedBackend = null;
     updateBackendBadge();
   }
 
-  function updateBackendBadge() {
-    const b = state.settings.backend;
+  function updateBackendBadge(observed = null) {
+    if (observed !== null) state.observedBackend = observed;
     const labels = { auto: '自动 · 本地优先', local: '本地模型', custom: '自定义 API', demo: '演示模式' };
-    $('backendLabel').textContent = labels[b] || b;
-    $('backendBadge').querySelector('.dot').className = 'dot ' + (b === 'demo' ? 'demo' : 'on');
+    const effective = state.observedBackend || state.settings.backend;
+    $('backendLabel').textContent = effective === 'demo'
+      ? '演示模式 · 未连接模型'
+      : (labels[state.settings.backend] || state.settings.backend);
+    const dot = $('backendBadge').querySelector('.dot');
+    dot.className = 'dot ' + (effective === 'demo' ? 'demo' : 'on');
+    $('backendBadge').title = effective === 'demo'
+      ? '当前无可用本地模型，回复为明确标注的演示内容'
+      : `推理后端：${effective}`;
     $('modelMeta').textContent = state.settings.model || 'sojourner-1.5b';
+  }
+
+  async function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      try { await navigator.clipboard.writeText(text); return; } catch { /* fallback */ }
+    }
+    const ta = document.createElement('textarea');
+    ta.value = String(text ?? '');
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch { ok = false; }
+    ta.remove();
+    if (!ok) throw new Error('复制失败，请手动选中后复制');
   }
 
   function currentTitle() {
@@ -161,8 +187,7 @@
   // Conversations
   // -------------------------------------------------------------------------
   function renderConvList() {
-    const q = state.search.trim().toLowerCase();
-    const list = state.convs.filter((c) => !q || c.title.toLowerCase().includes(q));
+    const list = state.convs;
     const el = $('convList');
     if (!list.length) {
       el.innerHTML = `<div class="empty-list">${q ? '没有匹配的对话' : '还没有对话，点「新对话」开始'}</div>`;
@@ -189,9 +214,23 @@
     }).join('');
   }
 
+  async function refreshHealth() {
+    try {
+      const h = await api('/api/health');
+      state.localAvailable = !!h.local_available;
+      const el = $('localStatus');
+      if (el) el.textContent = state.localAvailable
+        ? '● 本地模型在线，可直接使用（零 token）'
+        : '○ 未检测到本地模型，auto 模式将显示演示回复';
+    } catch { /* health is advisory only */ }
+  }
+
+  let searchTimer = null;
   async function refreshConvs() {
     try {
-      const data = await api('/api/conversations');
+      const q = state.search.trim();
+      const url = '/api/conversations' + (q ? '?q=' + encodeURIComponent(q) : '');
+      const data = await api(url);
       state.convs = data.conversations || [];
       renderConvList();
     } catch (e) { toast('读取会话失败：' + e.message, true); }
@@ -290,8 +329,9 @@
     $('sendBtn').disabled = false;
   }
 
-  async function send(textOverride) {
+  async function send(textOverride, opts = {}) {
     if (state.streaming) return;
+    const addUser = opts.userMessage !== false;
     let text = (textOverride ?? $('input').value).trim();
     const files = state.pendingFiles.splice(0);
     if (!text && !files.length) return;
@@ -305,9 +345,11 @@
       const ctx = files.map((f) => `<details class="ctx-box"><summary>📎 ${esc(f.name)}</summary><pre>${esc(f.content)}</pre></details>`).join('\n');
       text = (text ? text + '\n\n' : '') + ctx;
     }
-    const userMsg = { role: 'user', content: text, time: nowTime() };
-    state.messages.push(userMsg);
-    renderMessage(userMsg);
+    if (addUser) {
+      const userMsg = { role: 'user', content: text, time: nowTime() };
+      state.messages.push(userMsg);
+      renderMessage(userMsg);
+    }
 
     if (!state.currentId) {
       state.currentId = Math.random().toString(36).slice(2, 12);
@@ -326,7 +368,9 @@
     $('sendBtn').textContent = '■';
     $('sendBtn').disabled = false;
 
-    const apiMessages = state.messages.slice(0, -1).map((m) => ({ role: m.role, content: m.content }));
+    const apiMessages = state.messages.slice(0, -1)
+      .filter((m) => !m.stopped && !m.failed && (m.content || m.tool_calls))
+      .map((m) => ({ role: m.role, content: m.content }));
     const payload = {
       messages: apiMessages,
       model: state.settings.model,
@@ -354,8 +398,7 @@
         throw new Error(err.error?.message || `HTTP ${resp.status}`);
       }
       const backend = resp.headers.get('X-Sojourner-Backend');
-      if (backend) $('backendLabel').textContent =
-        ({ demo: '演示模式', local: '本地模型', custom: '自定义 API' })[backend] || backend;
+      if (backend) updateBackendBadge(backend);
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
       let buf = '';
@@ -397,7 +440,12 @@
       metaEl.insertAdjacentHTML('afterbegin', `<span>${took}s</span>`);
     } catch (e) {
       mdEl.classList.remove('typing');
-      if (e.name !== 'AbortError') {
+      if (e.name === 'AbortError') {
+        assistantMsg.stopped = true;
+        assistantMsg.content = assistantMsg.content || '（已停止生成）';
+        mdEl.innerHTML = renderMd(assistantMsg.content);
+      } else {
+        assistantMsg.failed = true;
         assistantMsg.content = `⚠ 请求失败：${e.message}`;
         mdEl.innerHTML = renderMd(assistantMsg.content);
         toast(e.message, true);
@@ -437,6 +485,7 @@
             <option value="demo">演示模式（无需模型）</option>
           </select>
           <div class="hint">本机运行 <code>sojourner launch --port 8765</code> 即可零 token 无限使用。</div>
+          <div class="hint" id="localStatus">${state.localAvailable ? '● 本地模型在线，可直接使用' : '○ 未检测到本地模型，auto 模式将显示演示回复'}</div>
         </div>
         <div class="field"><label>模型名称</label><input id="setModel" value="${esc(s.model)}"></div>
         <div class="field"><label>本地服务地址</label><input id="setLocal" value="${esc(s.local_url)}"></div>
@@ -455,6 +504,8 @@
           <button class="btn" id="exportMdBtn">导出 Markdown</button>
           <button class="btn" id="exportJsonBtn">导出 JSON</button>
           <button class="btn" id="importJsonBtn">导入 JSON</button>
+          <button class="btn" id="exportAllBtn">导出全部对话</button>
+          <button class="btn danger" id="clearAllBtn">清空全部对话</button>
           <input type="file" id="importFile" hidden accept=".json">
         </div>`;
       $('setBackend').value = s.backend;
@@ -490,6 +541,26 @@
           await refreshConvs(); toast(`已导入 ${n} 条对话`);
         } catch (err) { toast('导入失败：' + err.message, true); }
         e.target.value = '';
+      };
+      $('exportAllBtn').onclick = async () => {
+        try {
+          const data = await api('/api/conversations');
+          const items = (data.conversations || []).map((c) => api('/api/conversations/' + encodeURIComponent(c.id))
+            .then((r) => r.conversation));
+          const all = await Promise.all(items);
+          download(`sojourner-conversations-${new Date().toISOString().slice(0, 10)}.json`,
+            JSON.stringify({ conversations: all }, null, 2), 'application/json');
+          toast(`已导出 ${all.length} 条对话`);
+        } catch (err) { toast('导出全部失败：' + err.message, true); }
+      };
+      $('clearAllBtn').onclick = async () => {
+        if (!confirm('确定清空服务器上的全部对话？此操作不可撤销，建议先导出备份。')) return;
+        try {
+          const data = await api('/api/conversations', { method: 'DELETE' });
+          await newChat();
+          await refreshConvs();
+          toast(`已清空 ${data.cleared} 条对话`);
+        } catch (err) { toast('清空失败：' + err.message, true); }
       };
     } else if (panel === 'prompts') {
       $('drawerTitle').textContent = '提示词库';
@@ -601,7 +672,11 @@
       $('themeBtn').textContent = state.theme === 'dark' ? '☾' : '☀';
     };
     document.querySelectorAll('.nav-item').forEach((b) => b.onclick = () => openDrawer(b.dataset.panel));
-    $('searchInput').oninput = (e) => { state.search = e.target.value; renderConvList(); };
+    $('searchInput').oninput = (e) => {
+      state.search = e.target.value;
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(refreshConvs, 180);
+    };
     $('convList').onclick = async (e) => {
       const item = e.target.closest('.conv-item');
       if (!item) return;
@@ -630,8 +705,8 @@
     $('messages').onclick = async (e) => {
       const copy = e.target.closest('.copy-code');
       if (copy) {
-        const code = copy.closest('.bubble').querySelector('pre code')?.textContent || '';
-        await navigator.clipboard.writeText(code);
+        const code = copy.parentElement.nextElementSibling?.textContent || '';
+        await copyText(code);
         copy.textContent = '已复制'; setTimeout(() => copy.textContent = '复制', 1500); return;
       }
       const btn = e.target.closest('[data-act]');
@@ -640,7 +715,7 @@
       const idx = [...$('messages').children].indexOf(row);
       const act = btn.dataset.act;
       if (act === 'copy') {
-        await navigator.clipboard.writeText(state.messages[idx]?.content || ''); toast('已复制消息');
+        await copyText(state.messages[idx]?.content || ''); toast('已复制消息');
       } else if (act === 'edit') {
         const v = prompt('编辑消息：', state.messages[idx]?.content || '');
         if (v !== null) { state.messages[idx].content = v; row.querySelector('.md').innerHTML = renderMd(v); await saveConversation(); }
@@ -652,7 +727,7 @@
         state.messages = prior;
         $('messages').innerHTML = '';
         for (const m of state.messages) renderMessage(m);
-        await send(lastUser.content);
+        await send(lastUser.content, { userMessage: false });
       }
     };
     $('input').addEventListener('input', () => {
@@ -709,7 +784,7 @@
         state.settings.model = state.config.default_model;
       }
     } catch (e) { toast('加载配置失败：' + e.message, true); }
-    await refreshConvs();
+    await Promise.all([refreshConvs(), refreshHealth()]);
   }
 
   init();

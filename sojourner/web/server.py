@@ -18,8 +18,9 @@ Endpoints:
     GET  /static/<file>          static assets
     GET  /api/config             site config and prompt library
     GET  /api/health             health check
-    GET  /api/conversations      list saved conversations
+    GET  /api/conversations      list saved conversations (?q= full-text search)
     POST /api/conversations      upsert a conversation
+    DELETE /api/conversations    clear all conversations
     DELETE /api/conversations/<id>
     POST /api/chat               chat completion (JSON or SSE stream)
 """
@@ -88,6 +89,25 @@ STARTERS = [
 # Conversation persistence
 # ---------------------------------------------------------------------------
 
+VALID_ROLES = frozenset(("system", "user", "assistant", "tool"))
+MAX_MESSAGES = 2000
+
+
+def validate_messages(messages) -> list[dict]:
+    """Reject malformed message arrays before they reach disk or an upstream model."""
+    if not isinstance(messages, list) or len(messages) > MAX_MESSAGES:
+        raise ValueError("messages must be a list of at most 2000 items")
+    out = []
+    for m in messages:
+        if not isinstance(m, dict) or m.get("role") not in VALID_ROLES:
+            raise ValueError("each message must be a dict with a valid role")
+        content = m.get("content")
+        if content is not None and not isinstance(content, str):
+            raise ValueError("message content must be a string")
+        out.append({"role": m["role"], "content": content})
+    return out
+
+
 class ConversationStore:
     """Thread-safe JSON-file store; no external database required."""
 
@@ -111,10 +131,21 @@ class ConversationStore:
                        encoding="utf-8")
         tmp.replace(self.path)
 
-    def list(self) -> list[dict]:
+    def list(self, query: str = "") -> list[dict]:
+        q = query.strip().lower()
         with self._lock:
             items = []
             for cid, conv in self._load().items():
+                messages = conv.get("messages", [])
+                if not isinstance(messages, list):
+                    messages = []
+                if q:
+                    haystack = " ".join([
+                        str(conv.get("title") or ""),
+                        *(str(m.get("content") or "") for m in messages if isinstance(m, dict)),
+                    ]).lower()
+                    if q not in haystack:
+                        continue
                 items.append({
                     "id": cid,
                     "title": conv.get("title") or "新对话",
@@ -122,7 +153,7 @@ class ConversationStore:
                     "updated_at": conv.get("updated_at", ""),
                     "pinned": bool(conv.get("pinned", False)),
                     "model": conv.get("model", DEFAULT_MODEL),
-                    "message_count": len(conv.get("messages", [])),
+                    "message_count": len(messages),
                 })
             return sorted(items, key=lambda c: (c["pinned"], c["updated_at"]), reverse=True)
 
@@ -132,18 +163,24 @@ class ConversationStore:
 
     def save(self, conv: dict) -> dict:
         cid = str(conv.get("id") or uuid.uuid4().hex[:16])
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", cid):
+            raise ValueError("invalid conversation id")
+        if "messages" in conv:
+            messages = validate_messages(conv["messages"])
+        else:
+            messages = None
         now = time.strftime("%Y-%m-%dT%H:%M:%S")
         with self._lock:
             items = self._load()
             existing = items.get(cid, {})
             record = {
                 "id": cid,
-                "title": conv.get("title") or existing.get("title") or "新对话",
+                "title": str(conv.get("title") or existing.get("title") or "新对话")[:120],
                 "created_at": existing.get("created_at") or conv.get("created_at") or now,
                 "updated_at": now,
                 "pinned": bool(conv.get("pinned", existing.get("pinned", False))),
-                "model": conv.get("model", existing.get("model", DEFAULT_MODEL)),
-                "messages": conv["messages"] if "messages" in conv else existing.get("messages", []),
+                "model": str(conv.get("model", existing.get("model", DEFAULT_MODEL)))[:80],
+                "messages": messages if messages is not None else existing.get("messages", []),
             }
             items[cid] = record
             self._flush(items)
@@ -157,6 +194,12 @@ class ConversationStore:
             del items[cid]
             self._flush(items)
             return True
+
+    def clear(self) -> int:
+        with self._lock:
+            count = len(self._load())
+            self._flush({})
+            return count
 
 
 # ---------------------------------------------------------------------------
@@ -174,6 +217,60 @@ def demo_reply(messages: list[dict]) -> str:
     notice = ("> **演示模式**：当前未连接本地模型或 API，以下为由 Sojourner 网页端生成的示例回复。"
               "在「设置」中接入本机 `http://127.0.0.1:8765/v1` 或任意 OpenAI 兼容接口即可切换为真实推理。\n\n")
 
+    if re.fullmatch(r"(hi|hello|hey|你好|嗨|在吗|hello sojourner)[!！。.\s]*", low):
+        return notice + (
+            "### 你好，我是 Sojourner\n\n"
+            "这是网页端的**演示回复**。我可以展示 Markdown、代码块、流式输出与多会话管理；"
+            "接入真实模型后才会进行实际推理。\n\n"
+            "- 想本地零 token 使用？运行 `sojourner launch --port 8765`，再在「设置」中选择「本地模型」；\n"
+            "- 想接入其他 OpenAI 兼容服务？在「设置」中填写 API 地址与密钥（仅保存在浏览器）。\n\n"
+            "试试问我「写一个斐波那契函数」或「解释 LoRA 微调」。\n"
+        )
+    if any(k in low for k in ("审查", "review", "bug", "边界条件")):
+        return notice + (
+            "### 代码审查清单（演示）\n\n"
+            "| 检查项 | 常见风险 | 建议 |\n| --- | --- | --- |\n"
+            "| 输入边界 | 空值、负数、超长输入 | 入口处显式校验并抛出明确异常 |\n"
+            "| 异常处理 | 吞掉异常或只打印 | 区分可恢复错误与需向上传播的错误 |\n"
+            "| 资源释放 | 文件/连接未关闭 | 使用 `with` 或 `try/finally` |\n"
+            "| 并发安全 | 共享可变状态 | 加锁或改为不可变数据 |\n\n"
+            "接入真实模型后，Sojourner 会针对你贴出的具体代码逐行指出问题。\n"
+        )
+    if any(k in low for k in ("测试", "unittest", "pytest")):
+        return notice + (
+            "### unittest 示例（演示）\n\n"
+            "```python\n"
+            "import unittest\n\n\n"
+            "def add(a: int, b: int) -> int:\n"
+            "    return a + b\n\n\n"
+            "class AddTests(unittest.TestCase):\n"
+            "    def test_positive(self):\n"
+            "        self.assertEqual(add(2, 3), 5)\n\n"
+            "    def test_negative(self):\n"
+            "        self.assertEqual(add(-2, 3), 1)\n\n\n"
+            "if __name__ == '__main__':\n"
+            "    unittest.main()\n"
+            "```\n\n"
+            "要点：测试类必须继承 `unittest.TestCase`，用 `assertEqual` 等方法断言，并覆盖边界情况。\n"
+        )
+    if any(k in low for k in ("总结", "要点", "提炼")):
+        return notice + (
+            "### 总结示例（演示）\n\n"
+            "1. **本地优先**：模型与会话数据留在自己的设备上，不消耗第三方平台 token。\n"
+            "2. **开源可复现**：Agent 框架、SFT 数据、训练与评测链路全部公开。\n"
+            "3. **可验证迭代**：自进化闭环以真实工具执行结果作为晋升门，不凭空自评。\n\n"
+            "**结论**：Sojourner 的定位是透明、可控、零边际成本的本地 Agent 样板。\n"
+        )
+    if any(k in low for k in ("拆解", "计划", "步骤", "规划")):
+        return notice + (
+            "### 任务拆解示例（演示）\n\n"
+            "| 步骤 | 动作 | 验收标准 |\n| --- | --- | --- |\n"
+            "| 1 | 明确输入与输出边界 | 写出至少 2 条边界用例 |\n"
+            "| 2 | 实现最小可运行版本 | 命令退出码为 0 |\n"
+            "| 3 | 编写自动化测试 | 全部用例通过 |\n"
+            "| 4 | 记录结果并复核 | 有可复现的日志与产物 |\n\n"
+            "接入真实模型后，会按你的具体任务生成对应步骤。\n"
+        )
     if any(k in low for k in ("fib", "斐波那契", "代码", "脚本", "python", "函数")):
         return notice + (
             "### 示例：斐波那契数列\n\n"
@@ -244,12 +341,36 @@ def _upstream_call(base_url: str, api_key: str, payload: dict, timeout: float = 
     return urllib.request.urlopen(req, timeout=timeout)
 
 
-def _local_available(url: str) -> bool:
+def _local_available(url: str, timeout: float = 1.5) -> bool:
     try:
-        with urllib.request.urlopen(_normalize_base(url) + "/models", timeout=1.5) as resp:
+        with urllib.request.urlopen(_normalize_base(url) + "/models", timeout=timeout) as resp:
             return resp.status == 200
     except Exception:
         return False
+
+
+def sanitize_settings(settings: dict) -> dict:
+    """Clamp numeric generation settings so bad client input never crashes the stream."""
+    def num(key: str, default: float, low: float, high: float) -> float:
+        try:
+            value = float(settings.get(key, default))
+        except (TypeError, ValueError):
+            return default
+        if value != value:  # NaN
+            return default
+        return max(low, min(high, value))
+
+    result = {
+        "temperature": num("temperature", 0.7, 0.0, 2.0),
+        "max_tokens": int(num("max_tokens", 1024, 64, 8192)),
+    }
+    if settings.get("top_p") is not None:
+        result["top_p"] = num("top_p", 0.95, 0.0, 1.0)
+    if settings.get("system_prompt"):
+        result["system_prompt"] = str(settings["system_prompt"])[:8000]
+    if settings.get("tools"):
+        result["tools"] = settings["tools"]
+    return result
 
 
 def resolve_backend(payload: dict) -> tuple[str, str, str, str]:
@@ -274,11 +395,15 @@ def resolve_backend(payload: dict) -> tuple[str, str, str, str]:
     return "demo", "", "", model
 
 
-def iter_chat_chunks(payload: dict):
+def iter_chat_chunks(payload: dict, resolved=None):
     """Yield SSE delta dicts (or a final error dict) for a chat request."""
-    backend, base_url, api_key, model = resolve_backend(payload)
-    messages = payload.get("messages") or []
-    settings = payload.get("settings") or {}
+    backend, base_url, api_key, model = resolved or resolve_backend(payload)
+    try:
+        messages = validate_messages(payload.get("messages") or [])
+    except ValueError as exc:
+        yield {"error": {"message": str(exc)}}
+        return
+    settings = sanitize_settings(payload.get("settings") or {})
     stream = bool(payload.get("stream", True))
 
     if backend == "demo":
@@ -293,15 +418,15 @@ def iter_chat_chunks(payload: dict):
         "model": model,
         "messages": messages,
         "stream": stream,
-        "temperature": float(settings.get("temperature", 0.7)),
-        "max_tokens": int(settings.get("max_tokens", 1024)),
+        "temperature": settings["temperature"],
+        "max_tokens": settings["max_tokens"],
     }
     if settings.get("system_prompt"):
         upstream["messages"] = [{"role": "system", "content": settings["system_prompt"]}, *messages]
     elif backend == "local":
         upstream["messages"] = [{"role": "system", "content": TRAINING_SYSTEM_PROMPT}, *messages]
     if settings.get("top_p") is not None:
-        upstream["top_p"] = float(settings["top_p"])
+        upstream["top_p"] = settings["top_p"]
     if settings.get("tools"):
         upstream["tools"] = settings["tools"]
 
@@ -364,6 +489,13 @@ class WebHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                         "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                         "connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -409,7 +541,9 @@ class WebHandler(BaseHTTPRequestHandler):
         if path in ("", "/index.html"):
             self._static("index.html")
         elif path == "/api/health":
-            self._json(200, {"status": "ok", "domain": DOMAIN, "backend": DEFAULT_BACKEND})
+            self._json(200, {"status": "ok", "domain": DOMAIN, "backend": DEFAULT_BACKEND,
+                             "local_available": _local_available(DEFAULT_LOCAL_URL, timeout=0.6),
+                             "local_url": DEFAULT_LOCAL_URL})
         elif path == "/api/config":
             self._json(200, {
                 "name": "Sojourner AI",
@@ -425,7 +559,8 @@ class WebHandler(BaseHTTPRequestHandler):
                              "export", "themes", "shortcuts", "local-first"],
             })
         elif path == "/api/conversations":
-            self._json(200, {"conversations": self.store.list()})
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("q", [""])[0]
+            self._json(200, {"conversations": self.store.list(q)})
         elif path.startswith("/api/conversations/"):
             cid = path.rsplit("/", 1)[-1]
             conv = self.store.get(cid)
@@ -448,7 +583,7 @@ class WebHandler(BaseHTTPRequestHandler):
             self._err(403, "forbidden")
             return
         target = (STATIC_DIR / rel).resolve()
-        if not str(target).startswith(str(STATIC_DIR.resolve())) or not target.is_file():
+        if not target.is_relative_to(STATIC_DIR.resolve()) or not target.is_file():
             self._err(404, "file not found")
             return
         ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
@@ -464,7 +599,10 @@ class WebHandler(BaseHTTPRequestHandler):
             self._err(400, str(exc))
             return
         if path == "/api/conversations":
-            self._json(200, {"conversation": self.store.save(payload)})
+            try:
+                self._json(200, {"conversation": self.store.save(payload)})
+            except ValueError as exc:
+                self._err(400, str(exc))
         elif path == "/api/chat":
             messages = payload.get("messages")
             if not isinstance(messages, list) or not messages:
@@ -476,7 +614,9 @@ class WebHandler(BaseHTTPRequestHandler):
 
     def do_DELETE(self) -> None:
         path = self._path()
-        if path.startswith("/api/conversations/"):
+        if path == "/api/conversations":
+            self._json(200, {"cleared": self.store.clear()})
+        elif path.startswith("/api/conversations/"):
             cid = path.rsplit("/", 1)[-1]
             if self.store.delete(cid):
                 self._json(200, {"deleted": cid})
@@ -487,14 +627,15 @@ class WebHandler(BaseHTTPRequestHandler):
 
     def _chat(self, payload: dict) -> None:
         try:
-            backend, _, _, _ = resolve_backend(payload)
+            resolved = resolve_backend(payload)
         except ValueError as exc:
             self._err(400, str(exc))
             return
+        backend = resolved[0]
         if not payload.get("stream"):
             text = ""
             tool_calls = None
-            for chunk in iter_chat_chunks(payload):
+            for chunk in iter_chat_chunks(payload, resolved):
                 if chunk.get("error"):
                     self._json(502, chunk["error"])
                     return
@@ -519,7 +660,7 @@ class WebHandler(BaseHTTPRequestHandler):
         self.send_header("X-Sojourner-Backend", backend)
         self.end_headers()
         try:
-            for chunk in iter_chat_chunks(payload):
+            for chunk in iter_chat_chunks(payload, resolved):
                 line = "data: " + json.dumps(chunk, ensure_ascii=False) + "\n\n"
                 self.wfile.write(line.encode("utf-8"))
                 self.wfile.flush()
@@ -527,6 +668,14 @@ class WebHandler(BaseHTTPRequestHandler):
             self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
             pass
+        except Exception as exc:
+            try:
+                err = "data: " + json.dumps({"error": {"message": f"流式响应异常：{exc}"}},
+                                            ensure_ascii=False) + "\n\ndata: [DONE]\n\n"
+                self.wfile.write(err.encode("utf-8"))
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
 
 def build_server(host: str | None = None, port: int | None = None,

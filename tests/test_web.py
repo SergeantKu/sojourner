@@ -8,6 +8,7 @@ import tempfile
 import threading
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -38,6 +39,28 @@ class StoreTests(unittest.TestCase):
         self.assertIn("演示模式", text)
         self.assertIn("```python", text)
         self.assertIn("def fibonacci", text)
+        for topic, needle in (("你好", "我是 Sojourner"), ("帮我审查代码", "代码审查清单"),
+                              ("写单元测试", "unittest 示例"), ("总结要点", "总结示例"),
+                              ("拆解步骤", "任务拆解示例")):
+            reply = server.demo_reply([{"role": "user", "content": topic}])
+            self.assertIn("演示模式", reply, topic)
+            self.assertIn(needle, reply, topic)
+
+    def test_validation_and_sanitize(self):
+        with self.assertRaises(ValueError):
+            server.validate_messages([{"role": "hacker", "content": "x"}])
+        with self.assertRaises(ValueError):
+            server.validate_messages("not a list")
+        s = server.sanitize_settings({"temperature": "abc", "max_tokens": "999999", "top_p": float("nan")})
+        self.assertEqual(s["temperature"], 0.7)
+        self.assertEqual(s["max_tokens"], 8192)
+        self.assertEqual(s["top_p"], 0.95)
+        with tempfile.TemporaryDirectory() as tmp:
+            store = server.ConversationStore(Path(tmp) / "c.json")
+            with self.assertRaises(ValueError):
+                store.save({"id": "../evil", "messages": []})
+            with self.assertRaises(ValueError):
+                store.save({"id": "ok", "messages": [{"role": "user", "content": 42}]})
 
     def test_resolve_backend(self):
         self.assertEqual(server.resolve_backend({"backend": "demo"})[0], "demo")
@@ -82,6 +105,10 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("sojournerai.com", body)
         self.assertIn("Sojourner AI", body)
+        self.assertNotIn("cdn.jsdelivr.net", body)
+        self.assertEqual(headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(headers.get("Referrer-Policy"), "no-referrer")
+        self.assertIn("script-src 'self'", headers.get("Content-Security-Policy", ""))
         for path in ("/static/styles.css", "/static/app.js", "/static/logo.svg", "/manifest.webmanifest"):
             s, _, _ = self._get(path)
             self.assertEqual(s, 200, path)
@@ -117,6 +144,43 @@ class HttpTests(unittest.TestCase):
         req = urllib.request.Request(self.base + "/api/conversations/t1", method="DELETE")
         with urllib.request.urlopen(req, timeout=10) as resp:
             self.assertEqual(resp.status, 200)
+
+    def test_health_reports_local_probe(self):
+        s, body, _ = self._get("/api/health")
+        self.assertEqual(s, 200)
+        data = json.loads(body)
+        self.assertEqual(data["domain"], "sojournerai.com")
+        self.assertIn("local_available", data)
+        self.assertIsInstance(data["local_available"], bool)
+
+    def test_search_and_clear_all(self):
+        self._post("/api/conversations", {"id": "s1", "title": "甲", "messages": [
+            {"role": "user", "content": "LoRA 显存优化"}]})
+        self._post("/api/conversations", {"id": "s2", "title": "乙", "messages": [
+            {"role": "user", "content": "今天天气"}]})
+        s, body, _ = self._get("/api/conversations?q=" + urllib.parse.quote("显存"))
+        self.assertEqual(s, 200)
+        ids = [c["id"] for c in json.loads(body)["conversations"]]
+        self.assertEqual(ids, ["s1"])
+        req = urllib.request.Request(self.base + "/api/conversations", method="DELETE")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            self.assertEqual(json.loads(resp.read().decode("utf-8"))["cleared"], 2)
+        _, body, _ = self._get("/api/conversations")
+        self.assertEqual(json.loads(body)["conversations"], [])
+
+    def test_bad_request_rejected(self):
+        req = urllib.request.Request(
+            self.base + "/api/conversations",
+            data=json.dumps({"id": "../bad", "messages": []}).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST")
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=10)
+        self.assertEqual(ctx.exception.code, 400)
+        s, body, _ = self._post("/api/chat", {
+            "messages": [{"role": "user", "content": "hi"}], "backend": "demo",
+            "settings": {"temperature": "oops", "max_tokens": 999999}, "stream": False})
+        self.assertEqual(s, 200)
+        self.assertIn("演示模式", json.loads(body)["choices"][0]["message"]["content"])
 
     def test_chat_json_and_sse(self):
         s, body, _ = self._post("/api/chat", {

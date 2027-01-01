@@ -20,7 +20,7 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 
 | 项目状态 | |
 | --- | --- |
-| 离线单测 | 68 项，全部通过（无需 API / GPU） |
+| 离线单测 | 72 项，全部通过（无需 API / GPU） |
 | 作者 | Shaojun Gu |
 | 许可证 | MIT（代码、SFT 数据、适配器权重） |
 | 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，84 步 / 16.8 分钟 |
@@ -122,7 +122,7 @@ sojourner/
 ├── scripts/
 │   └── publish_github.py # 一键创建公开 GitHub 仓库并推送（需自己的 token）
 ├── evolution/           # 自进化状态、逐轮历史与产物（git 忽略）
-├── tests/                # 68 项离线单测（脚本化假模型，无需 API / GPU）
+├── tests/                # 72 项离线单测（脚本化假模型，无需 API / GPU）
 ├── MODEL_CARD.md         # Sojourner-1.5B 模型卡
 ├── CONTRIBUTING.md       # 贡献指南
 ├── pyproject.toml        # 可安装包定义（core 零依赖，train 为可选依赖组）
@@ -150,7 +150,9 @@ sojourner web --port 8766            # 或 python -m sojourner.web.server
 
 浏览器打开 `http://127.0.0.1:8766/`；品牌域名为 **sojournerai.com**（`<link rel="canonical">`、标题、manifest、图标均已配置）。
 
-**功能**：多会话管理（新建/搜索/置顶/重命名/删除）、Markdown 与代码块一键复制、SSE 流式输出与停止生成、重新生成/编辑消息、工具调用折叠展示、提示词库与 `/` 斜杠指令、文本/代码文件附加上下文、Markdown/JSON 导入导出、深浅主题、快捷键（⌘K 搜索 / Alt+N 新对话 / Esc 停止）、PWA manifest、移动端适配。
+**功能**：多会话管理（新建/全文搜索/置顶/重命名/删除/批量导出/清空）、Markdown 与代码块一键复制、SSE 流式输出与停止生成、重新生成/编辑消息、工具调用折叠展示、提示词库与 `/` 斜杠指令、文本/代码文件附加上下文、Markdown/JSON 导入导出、深浅主题、快捷键（⌘K 搜索 / Alt+N 新对话 / Esc 停止）、PWA manifest、移动端适配。
+
+**隐私与安全**：前端零外部请求（无 CDN、无统计脚本），HTTP 响应带 CSP / `nosniff` / `no-referrer` / `X-Frame-Options`；后端校验会话 ID、消息结构与生成参数，静态资源使用 `is_relative_to` 防止路径穿越；`/api/health` 实时报告本地模型在线状态，状态灯只反映实际生效后端。
 
 **后端模式**（设置里可随时切换）：
 - `auto`：优先连接本机 `sojourner launch --port 8765` 的真实本地模型；不可用时退到**明确标注的演示模式**，绝不偷偷调用付费 API；
