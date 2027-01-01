@@ -87,7 +87,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--api-key", default=None, help="API key (or env SOJOURNER_API_KEY)")
     run.add_argument("--local-model", default=None,
                      help="path to a merged local Sojourner checkpoint (fp16, CUDA)")
-    run.add_argument("--max-new-tokens", type=int, default=256, help="generation cap for --local-model")
+    run.add_argument("--max-new-tokens", type=int, default=512,
+                     help="generation cap for --local-model (tool calls can be long)")
     run.add_argument("--max-steps", type=int, default=12)
     run.add_argument("--quiet", action="store_true", help="do not print per-step progress lines")
     run.add_argument("--trace-dir", default=None, help="where to write trace jsonl (default: <ws>/.sojourner/traces)")

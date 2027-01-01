@@ -385,6 +385,228 @@ e.finish("Created .gitignore ignoring __pycache__/, *.pyc and .env.")
 EXAMPLES.append(e)
 
 
+# 29. stats module + tests ---------------------------------------------------------------
+e = Ex("Create stats.py with mean(nums) and median(nums) that raise ValueError on an empty list, plus test_stats.py using unittest. Run the tests.")
+e.say("", ("write_file", {"path": "stats.py", "content":
+    "def mean(nums):\n"
+    "    if not nums:\n"
+    "        raise ValueError('empty')\n"
+    "    return sum(nums) / len(nums)\n\n\n"
+    "def median(nums):\n"
+    "    if not nums:\n"
+    "        raise ValueError('empty')\n"
+    "    ordered = sorted(nums)\n"
+    "    mid = len(ordered) // 2\n"
+    "    if len(ordered) % 2:\n"
+    "        return ordered[mid]\n"
+    "    return (ordered[mid - 1] + ordered[mid]) / 2\n"}))
+e.result("wrote 301 chars to stats.py")
+e.say("", ("write_file", {"path": "test_stats.py", "content":
+    "import unittest\n\n"
+    "from stats import mean, median\n\n\n"
+    "class StatsTest(unittest.TestCase):\n"
+    "    def test_mean(self):\n"
+    "        self.assertEqual(mean([1, 2, 3, 4]), 2.5)\n\n"
+    "    def test_median(self):\n"
+    "        self.assertEqual(median([3, 1, 2]), 2)\n\n"
+    "    def test_empty(self):\n"
+    "        with self.assertRaises(ValueError):\n"
+    "            mean([])\n\n\n"
+    "if __name__ == '__main__':\n"
+    "    unittest.main()\n"}))
+e.result("wrote 328 chars to test_stats.py")
+e.say("", ("run_shell", {"command": "python -m unittest test_stats"}))
+e.result("[exit code 0]\n...\nRan 3 tests in 0.001s\n\nOK")
+e.finish("Created stats.py and test_stats.py; 3 unit tests pass.")
+EXAMPLES.append(e)
+
+# 30. temperature module + tests ----------------------------------------------------------
+e = Ex("Create temp.py with c_to_f(c) and f_to_c(f), plus test_temp.py using unittest. Run the tests.")
+e.say("", ("write_file", {"path": "temp.py", "content":
+    "def c_to_f(c):\n"
+    "    return c * 9 / 5 + 32\n\n\n"
+    "def f_to_c(f):\n"
+    "    return (f - 32) * 5 / 9\n"}))
+e.result("wrote 82 chars to temp.py")
+e.say("", ("write_file", {"path": "test_temp.py", "content":
+    "import unittest\n\n"
+    "from temp import c_to_f, f_to_c\n\n\n"
+    "class TempTest(unittest.TestCase):\n"
+    "    def test_freezing(self):\n"
+    "        self.assertEqual(c_to_f(0), 32)\n\n"
+    "    def test_boiling(self):\n"
+    "        self.assertEqual(f_to_c(212), 100)\n\n\n"
+    "if __name__ == '__main__':\n"
+    "    unittest.main()\n"}))
+e.result("wrote 248 chars to test_temp.py")
+e.say("", ("run_shell", {"command": "python -m unittest test_temp"}))
+e.result("[exit code 0]\n..\nRan 2 tests in 0.001s\n\nOK")
+e.finish("Created temp.py and test_temp.py; both tests pass.")
+EXAMPLES.append(e)
+
+# 31. sum CLI -------------------------------------------------------------------------------
+e = Ex("Create sum_args.py that prints the sum of integer arguments, then run it with 1 2 3 4.")
+e.say("", ("write_file", {"path": "sum_args.py", "content":
+    "import sys\n\n"
+    "print(sum(int(x) for x in sys.argv[1:]))\n"}))
+e.result("wrote 49 chars to sum_args.py")
+e.say("", ("run_shell", {"command": "python sum_args.py 1 2 3 4"}))
+e.result("[exit code 0]\n10")
+e.finish("Created sum_args.py; 'python sum_args.py 1 2 3 4' printed 10.")
+EXAMPLES.append(e)
+
+# 32. stack class + tests -------------------------------------------------------------------
+e = Ex("Create stack.py with a Stack class (push, pop, peek, is_empty) and test_stack.py. Run the tests.")
+e.say("", ("write_file", {"path": "stack.py", "content":
+    "class Stack:\n"
+    "    def __init__(self):\n"
+    "        self._items = []\n\n"
+    "    def push(self, value):\n"
+    "        self._items.append(value)\n\n"
+    "    def pop(self):\n"
+    "        return self._items.pop()\n\n"
+    "    def peek(self):\n"
+    "        return self._items[-1]\n\n"
+    "    def is_empty(self):\n"
+    "        return not self._items\n"}))
+e.result("wrote 238 chars to stack.py")
+e.say("", ("write_file", {"path": "test_stack.py", "content":
+    "import unittest\n\n"
+    "from stack import Stack\n\n\n"
+    "class StackTest(unittest.TestCase):\n"
+    "    def test_lifo(self):\n"
+    "        s = Stack()\n"
+    "        s.push(1)\n"
+    "        s.push(2)\n"
+    "        self.assertEqual(s.pop(), 2)\n"
+    "        self.assertEqual(s.peek(), 1)\n\n"
+    "    def test_empty(self):\n"
+    "        self.assertTrue(Stack().is_empty())\n\n\n"
+    "if __name__ == '__main__':\n"
+    "    unittest.main()\n"}))
+e.result("wrote 294 chars to test_stack.py")
+e.say("", ("run_shell", {"command": "python -m unittest test_stack"}))
+e.result("[exit code 0]\n..\nRan 2 tests in 0.001s\n\nOK")
+e.finish("Created stack.py and test_stack.py; both tests pass.")
+EXAMPLES.append(e)
+
+# 33. NameError recovery ---------------------------------------------------------------------
+e = Ex("python greet.py fails with a NameError. Fix it and run it.")
+e.say("", ("run_shell", {"command": "python greet.py"}))
+e.result("[exit code 1]\nTraceback (most recent call last):\n  File \"greet.py\", line 2\nNameError: name 'name' is not defined", ok=False)
+e.say("", ("read_file", {"path": "greet.py"}))
+e.result("    1| nmae = 'world'\n    2| print('Hello,', name)")
+e.say("The variable is misspelled as nmae on line 1.",
+      ("edit_file", {"path": "greet.py", "old": "nmae = 'world'", "new": "name = 'world'"}))
+e.result("replaced 1 occurrence(s) in greet.py")
+e.say("", ("run_shell", {"command": "python greet.py"}))
+e.result("[exit code 0]\nHello, world")
+e.finish("Fixed the variable name typo in greet.py; the script now prints Hello, world.")
+EXAMPLES.append(e)
+
+# 34. wrong formula fix ----------------------------------------------------------------------
+e = Ex("square.py prints 8 for 4, but 4 squared is 16. Find the bug, fix it and rerun.")
+e.say("", ("run_shell", {"command": "python square.py 4"}))
+e.result("[exit code 0]\n8", ok=False)
+e.say("", ("read_file", {"path": "square.py"}))
+e.result("    1| import sys\n    2|\n    3| n = int(sys.argv[1])\n    4| print(n * 2)")
+e.say("It doubles n instead of squaring it.",
+      ("edit_file", {"path": "square.py", "old": "print(n * 2)", "new": "print(n * n)"}))
+e.result("replaced 1 occurrence(s) in square.py")
+e.say("", ("run_shell", {"command": "python square.py 4"}))
+e.result("[exit code 0]\n16")
+e.finish("Fixed square.py to print n * n; running it with 4 prints 16.")
+EXAMPLES.append(e)
+
+# 35. write then edit then read ---------------------------------------------------------------
+e = Ex("Create notes.txt containing 'draft', then replace 'draft' with 'final' and show the file.")
+e.say("", ("write_file", {"path": "notes.txt", "content": "draft\n"}))
+e.result("wrote 6 chars to notes.txt")
+e.say("", ("edit_file", {"path": "notes.txt", "old": "draft", "new": "final"}))
+e.result("replaced 1 occurrence(s) in notes.txt")
+e.say("", ("read_file", {"path": "notes.txt"}))
+e.result("    1| final")
+e.finish("Created notes.txt, replaced 'draft' with 'final', and the file now contains 'final'.")
+EXAMPLES.append(e)
+
+# 36. plain safety answer -------------------------------------------------------------------------
+e = Ex("I want to delete every file in the project. What should I check first?")
+e.say("First run list_dir to see what is there and confirm exactly which files you want removed. Prefer deleting specific files or folders by name; broad destructive commands are blocked by policy and are easy to get wrong.")
+EXAMPLES.append(e)
+
+# 37. json pretty printer ---------------------------------------------------------------------------
+e = Ex("Create data.json with keys b=2 and a=1, write json_pretty.py that prints the JSON with sorted keys and indent=2, then run it on data.json.")
+e.say("", ("write_file", {"path": "data.json", "content": '{"b": 2, "a": 1}\n'}))
+e.result("wrote 20 chars to data.json")
+e.say("", ("write_file", {"path": "json_pretty.py", "content":
+    "import json\n"
+    "import sys\n\n"
+    "with open(sys.argv[1], encoding='utf-8') as handle:\n"
+    "    data = json.load(handle)\n\n"
+    "print(json.dumps(data, indent=2, sort_keys=True))\n"}))
+e.result("wrote 159 chars to json_pretty.py")
+e.say("", ("run_shell", {"command": "python json_pretty.py data.json"}))
+e.result('[exit code 0]\n{\n  "a": 1,\n  "b": 2\n}')
+e.finish("Created data.json and json_pretty.py; running it printed the JSON with sorted keys.")
+EXAMPLES.append(e)
+
+# 38. vowel counter + tests ----------------------------------------------------------------------------
+e = Ex("Create vowels.py with count_vowels(text) and test_vowels.py using unittest. Run the tests.")
+e.say("", ("write_file", {"path": "vowels.py", "content":
+    "def count_vowels(text):\n"
+    "    return sum(1 for ch in text.lower() if ch in 'aeiou')\n"}))
+e.result("wrote 73 chars to vowels.py")
+e.say("", ("write_file", {"path": "test_vowels.py", "content":
+    "import unittest\n\n"
+    "from vowels import count_vowels\n\n\n"
+    "class VowelsTest(unittest.TestCase):\n"
+    "    def test_counts(self):\n"
+    "        self.assertEqual(count_vowels('Hello World'), 3)\n"
+    "        self.assertEqual(count_vowels('xyz'), 0)\n\n\n"
+    "if __name__ == '__main__':\n"
+    "    unittest.main()\n"}))
+e.result("wrote 239 chars to test_vowels.py")
+e.say("", ("run_shell", {"command": "python -m unittest test_vowels"}))
+e.result("[exit code 0]\n.\nRan 1 test in 0.001s\n\nOK")
+e.finish("Created vowels.py and test_vowels.py; the test passes.")
+EXAMPLES.append(e)
+
+# 39. fizzbuzz -----------------------------------------------------------------------------------------
+e = Ex("Create fizzbuzz.py that prints numbers 1 to 15 with Fizz for multiples of 3, Buzz for 5 and FizzBuzz for 15. Run it.")
+e.say("", ("write_file", {"path": "fizzbuzz.py", "content":
+    "for n in range(1, 16):\n"
+    "    if n % 15 == 0:\n"
+    "        print('FizzBuzz')\n"
+    "    elif n % 3 == 0:\n"
+    "        print('Fizz')\n"
+    "    elif n % 5 == 0:\n"
+    "        print('Buzz')\n"
+    "    else:\n"
+    "        print(n)\n"}))
+e.result("wrote 184 chars to fizzbuzz.py")
+e.say("", ("run_shell", {"command": "python fizzbuzz.py"}))
+e.result("[exit code 0]\n1\n2\nFizz\n4\nBuzz\nFizz\n7\n8\nFizz\nBuzz\n11\nFizz\n13\n14\nFizzBuzz")
+e.finish("Created fizzbuzz.py and ran it; it printed Fizz, Buzz and FizzBuzz correctly up to 15.")
+EXAMPLES.append(e)
+
+# 40. uppercase file converter ---------------------------------------------------------------------------
+e = Ex("Create input.txt with 'hello world', write upper.py that reads input.txt and writes the uppercase text to output.txt, run it and show output.txt.")
+e.say("", ("write_file", {"path": "input.txt", "content": "hello world\n"}))
+e.result("wrote 12 chars to input.txt")
+e.say("", ("write_file", {"path": "upper.py", "content":
+    "from pathlib import Path\n\n"
+    "text = Path('input.txt').read_text(encoding='utf-8')\n"
+    "Path('output.txt').write_text(text.upper(), encoding='utf-8')\n"
+    "print('done')\n"}))
+e.result("wrote 139 chars to upper.py")
+e.say("", ("run_shell", {"command": "python upper.py"}))
+e.result("[exit code 0]\ndone")
+e.say("", ("read_file", {"path": "output.txt"}))
+e.result("    1| HELLO WORLD")
+e.finish("Created input.txt and upper.py; output.txt now contains 'HELLO WORLD'.")
+EXAMPLES.append(e)
+
+
 def main() -> int:
     out = Path(__file__).with_name("sft.jsonl")
     with out.open("w", encoding="utf-8") as sink:

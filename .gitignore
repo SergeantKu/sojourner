@@ -8,6 +8,6 @@ checkpoints/
 runs/
 traces/
 demo_run*/
-eval_runs/
+eval_runs*/
 *.log
 *_log.txt

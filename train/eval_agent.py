@@ -62,7 +62,7 @@ def main() -> int:
     parser.add_argument("--api-key", default="local")
     parser.add_argument("--local-model", default=None,
                         help="path to a merged local Sojourner checkpoint (fp16, CUDA) instead of an HTTP endpoint")
-    parser.add_argument("--max-new-tokens", type=int, default=160, help="generation cap for --local-model")
+    parser.add_argument("--max-new-tokens", type=int, default=512, help="generation cap for --local-model")
     parser.add_argument("--workdir", default=str(ROOT / "eval_runs"))
     parser.add_argument("--limit", type=int, default=0, help="0 = all tasks")
     parser.add_argument("--max-steps", type=int, default=12)
