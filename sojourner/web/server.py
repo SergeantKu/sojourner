@@ -492,19 +492,44 @@ class WebHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args) -> None:
         print(f"[web] {self.address_string()} - {fmt % args}", flush=True)
 
+    def _security_headers(self) -> dict:
+        return {
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+            "X-Frame-Options": "SAMEORIGIN",
+            "Content-Security-Policy":
+                "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                "connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
+        }
+
+    def _same_origin(self) -> bool:
+        """Reject browser cross-origin access to local conversations and job control.
+
+        Non-browser clients (curl, tests, server-side scripts) send neither Origin nor
+        Sec-Fetch-Site and remain compatible. No CORS wildcard is emitted anywhere.
+        """
+        site = (self.headers.get("Sec-Fetch-Site") or "").lower()
+        if site and site not in ("same-origin", "none"):
+            return False
+        origin = self.headers.get("Origin")
+        if origin:
+            parsed = urllib.parse.urlparse(origin)
+            host = self.headers.get("Host", "")
+            if not host or parsed.scheme not in ("http", "https"):
+                return False
+            if parsed.netloc.lower() != host.lower():
+                return False
+        return True
+
     def _send_bytes(self, status: int, body: bytes, content_type: str, extra: dict | None = None) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("X-Frame-Options", "SAMEORIGIN")
-        self.send_header("Content-Security-Policy",
-                         "default-src 'self'; script-src 'self' 'unsafe-inline'; "
-                         "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-                         "connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'")
+        self.send_header("Vary", "Origin")
+        for k, v in self._security_headers().items():
+            self.send_header(k, v)
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -519,10 +544,19 @@ class WebHandler(BaseHTTPRequestHandler):
         self._json(status, {"error": {"message": message}})
 
     def _body(self) -> dict:
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError as exc:
+            raise ValueError("invalid Content-Length") from exc
+        if length < 0:
+            raise ValueError("invalid Content-Length")
         if length > MAX_BODY:
             raise ValueError("request body too large")
-        data = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+        def reject_constant(token: str):
+            raise ValueError(f"invalid JSON constant: {token}")
+
+        data = json.loads(self.rfile.read(length).decode("utf-8") or "{}",
+                          parse_constant=reject_constant)
         if not isinstance(data, dict):
             raise ValueError("request body must be a JSON object")
         return data
@@ -531,8 +565,11 @@ class WebHandler(BaseHTTPRequestHandler):
         return urllib.parse.urlparse(self.path).path.rstrip("/")
 
     def do_OPTIONS(self) -> None:
+        if not self._same_origin():
+            self._err(403, "cross-origin request forbidden")
+            return
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
         self.send_header("Access-Control-Allow-Methods", "GET, HEAD, POST, DELETE, OPTIONS")
         self.end_headers()
@@ -546,6 +583,9 @@ class WebHandler(BaseHTTPRequestHandler):
             self._head_only = False
 
     def do_GET(self) -> None:
+        if not self._same_origin():
+            self._err(403, "cross-origin request forbidden")
+            return
         path = self._path()
         if path in ("", "/index.html"):
             self._static("index.html")
@@ -618,6 +658,9 @@ class WebHandler(BaseHTTPRequestHandler):
         self._send_bytes(200, target.read_bytes(), ctype)
 
     def do_POST(self) -> None:
+        if not self._same_origin():
+            self._err(403, "cross-origin request forbidden")
+            return
         path = self._path()
         try:
             payload = self._body()
@@ -655,6 +698,9 @@ class WebHandler(BaseHTTPRequestHandler):
             self._err(404, f"unknown path: {path}")
 
     def do_DELETE(self) -> None:
+        if not self._same_origin():
+            self._err(403, "cross-origin request forbidden")
+            return
         path = self._path()
         if path == "/api/conversations":
             self._json(200, {"cleared": self.store.clear()})
@@ -670,9 +716,12 @@ class WebHandler(BaseHTTPRequestHandler):
     def _evolution_stream(self, jid: str) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        for k, v in self._security_headers().items():
+            self.send_header(k, v)
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "close")
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Vary", "Origin")
+        self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
         seen = 0
         last_state = None
@@ -728,9 +777,12 @@ class WebHandler(BaseHTTPRequestHandler):
 
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        for k, v in self._security_headers().items():
+            self.send_header(k, v)
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "close")
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Vary", "Origin")
+        self.send_header("X-Accel-Buffering", "no")
         self.send_header("X-Sojourner-Backend", backend)
         self.end_headers()
         try:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import sys
 import tempfile
@@ -194,6 +195,78 @@ class HttpTests(unittest.TestCase):
         self.assertIn("text/event-stream", headers.get("Content-Type", ""))
         self.assertIn("data:", body)
         self.assertIn("[DONE]", body)
+        self.assertIsNone(headers.get("Access-Control-Allow-Origin"))
+
+    def test_cross_origin_requests_forbidden(self):
+        host = f"127.0.0.1:{self.port}"
+        for method, path in (("GET", "/api/conversations"), ("POST", "/api/chat"),
+                             ("DELETE", "/api/conversations"), ("OPTIONS", "/api/chat")):
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            conn.request(method, path, body="{}" if method == "POST" else None,
+                         headers={"Origin": "http://evil.example", "Content-Type": "application/json"})
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 403, f"{method} {path}")
+            self.assertIsNone(resp.getheader("Access-Control-Allow-Origin"))
+            resp.read()
+            conn.close()
+
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request("GET", "/api/conversations", headers={"Sec-Fetch-Site": "cross-site"})
+        resp = conn.getresponse()
+        self.assertEqual(resp.status, 403)
+        resp.read()
+        conn.close()
+
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request("GET", "/api/conversations",
+                     headers={"Origin": "http://" + host, "Sec-Fetch-Site": "same-origin"})
+        resp = conn.getresponse()
+        self.assertEqual(resp.status, 200)
+        self.assertIsNone(resp.getheader("Access-Control-Allow-Origin"))
+        resp.read()
+        conn.close()
+
+    def test_invalid_content_length_and_json_constants(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.putrequest("POST", "/api/conversations")
+        conn.putheader("Content-Type", "application/json")
+        conn.putheader("Content-Length", "-1")
+        conn.endheaders()
+        resp = conn.getresponse()
+        self.assertEqual(resp.status, 400)
+        resp.read()
+        conn.close()
+
+        req = urllib.request.Request(
+            self.base + "/api/conversations",
+            data=b'{"id":"x","pinned":NaN}', headers={"Content-Type": "application/json"}, method="POST")
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=10)
+        self.assertEqual(ctx.exception.code, 400)
+
+
+class EvolutionCommandTests(unittest.TestCase):
+    def test_command_clamps_options_and_device(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            evo = EvolutionManager(root=Path(tmp), enabled=True)
+            cmd = evo._command("full", {"per_cycle": 999, "eval_limit": 0, "eval_max_steps": 99,
+                                        "max_steps": 1000, "device": "cpu"})
+            self.assertEqual(cmd[cmd.index("--per-cycle") + 1], "24")
+            self.assertEqual(cmd[cmd.index("--eval-limit") + 1], "1")
+            self.assertEqual(cmd[cmd.index("--eval-max-steps") + 1], "32")
+            self.assertEqual(cmd[cmd.index("--max-steps") + 1], "100")
+            self.assertEqual(cmd[cmd.index("--device") + 1], "cpu")
+            self.assertIn("--eval-baseline", cmd)
+            dry = evo._command("dry-run", {"cycles": 999})
+            self.assertEqual(dry[dry.index("--cycles") + 1], "5")
+            self.assertIn("--dry-run", dry)
+
+    def test_invalid_option_fails_cleanly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            evo = EvolutionManager(root=Path(tmp), enabled=True)
+            with self.assertRaises(ValueError):
+                evo.start({"mode": "dry-run", "per_cycle": "abc"})
+            self.assertIsNone(evo.status()["running"])
 
 
 class FakeEvolutionManager(EvolutionManager):

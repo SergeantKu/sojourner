@@ -144,7 +144,7 @@ class EvolutionManager:
 
         try:
             cmd = self._command(mode, payload)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             with self._lock:
                 job.update(status="failed", finished=time.strftime("%Y-%m-%dT%H:%M:%S"),
                            lines=[f"参数错误：{exc}"])

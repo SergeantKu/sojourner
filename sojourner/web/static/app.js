@@ -34,7 +34,16 @@
     localAvailable: false,
     evo: null,
     evoStream: null,
+    evoStreamId: null,
+    evoOpts: { ...loadEvoOpts() },
   };
+
+  function loadEvoOpts() {
+    try {
+      return { per_cycle: 6, eval_limit: 2, eval_max_steps: 4, max_steps: 12, device: 'auto',
+        ...JSON.parse(localStorage.getItem('soj_evo_opts') || '{}') };
+    } catch { return { per_cycle: 6, eval_limit: 2, eval_max_steps: 4, max_steps: 12, device: 'auto' }; }
+  }
 
   // -------------------------------------------------------------------------
   // Markdown (safe: HTML escaped before formatting)
@@ -192,7 +201,7 @@
     const list = state.convs;
     const el = $('convList');
     if (!list.length) {
-      el.innerHTML = `<div class="empty-list">${q ? '没有匹配的对话' : '还没有对话，点「新对话」开始'}</div>`;
+      el.innerHTML = `<div class="empty-list">${state.search.trim() ? '没有匹配的对话' : '还没有对话，点「新对话」开始'}</div>`;
       return;
     }
     const groups = new Map();
@@ -502,9 +511,12 @@
     const s = e.state || {};
     const best = s.best || {};
     const running = !!e.running;
-    const activeJob = (e.jobs || []).find((j) => j.id === e.running);
+    const activeJob = (e.jobs || []).find((j) => j.id === e.running)
+      || (e.jobs || []).find((j) => (j.lines || []).length);
     const cap = e.capabilities || {};
     const ready = cap.merged_model && cap.trainer;
+    const o = state.evoOpts;
+    const dis = running || !e.enabled ? 'disabled' : '';
     return `
       <div class="evo-note">${esc(e.note || '')}</div>
       <div class="section-title">当前状态</div>
@@ -519,22 +531,36 @@
         ? (ready ? '● 本地模型与训练器就绪，可运行完整闭环。' : '○ 未检测到本地合并权重，仅建议运行「干跑校验」。')
         : '⚠ 公开部署默认禁用训练执行；如需开启请设置 SOJOURNER_EVOLUTION=1。'}</div>
       <div class="evo-actions">
-        <button class="btn" id="evoDryBtn" ${running || !e.enabled ? 'disabled' : ''}>⟳ 干跑校验</button>
-        <button class="btn" id="evoBaseBtn" ${running || !e.enabled ? 'disabled' : ''}>◎ 测量基线</button>
-        <button class="btn primary" id="evoFullBtn" ${running || !e.enabled ? 'disabled' : ''}>✦ 运行一轮</button>
+        <button class="btn" id="evoDryBtn" ${dis}>⟳ 干跑校验</button>
+        <button class="btn" id="evoBaseBtn" ${dis}>◎ 测量基线</button>
+        <button class="btn primary" id="evoFullBtn" ${dis}>✦ 运行一轮</button>
         <button class="btn danger ${running ? '' : 'hidden'}" id="evoStopBtn">■ 停止</button>
       </div>
-      <div class="field"><div class="hint">完整轮次会在本机执行 LoRA 训练与评测（6GB 显卡约 8 分钟），只有严格改善才晋升；全程不消耗外部平台 token。</div></div>
+      <div class="section-title">运行参数</div>
+      <div class="evo-grid">
+        <div class="field"><label>每轮合成数</label><input id="evoPerCycle" type="number" min="1" max="24" step="1" value="${esc(o.per_cycle)}" ${dis}></div>
+        <div class="field"><label>评测样本数</label><input id="evoEvalLimit" type="number" min="1" max="8" step="1" value="${esc(o.eval_limit)}" ${dis}></div>
+        <div class="field"><label>评测步数上限</label><input id="evoEvalSteps" type="number" min="1" max="32" step="1" value="${esc(o.eval_max_steps)}" ${dis}></div>
+        <div class="field"><label>训练步数上限</label><input id="evoMaxSteps" type="number" min="1" max="100" step="1" value="${esc(o.max_steps)}" ${dis}></div>
+      </div>
+      <div class="field"><label>训练设备</label>
+        <select id="evoDevice" ${dis}>
+          <option value="auto" ${o.device === 'auto' ? 'selected' : ''}>自动（有 CUDA 用显卡）</option>
+          <option value="cpu" ${o.device === 'cpu' ? 'selected' : ''}>CPU（显存不足时可选）</option>
+        </select>
+        <div class="hint">完整轮次会在本机执行 LoRA 训练与评测（6GB 显卡约 8 分钟），只有严格改善才晋升；全程不消耗外部平台 token。</div>
+      </div>
       <div class="section-title">实时日志</div>
       <pre class="evo-log" id="evoLog">${esc(evoJobLine(activeJob))}</pre>
       <div class="section-title">历史与晋升决策</div>
       ${evoHistoryHtml(e.history || [])}
     `;
-    if (running) { streamEvolutionJob(e.running); return; }
+    // Bind controls before the early return: the stop button must work while running.
     $('evoDryBtn').onclick = () => startEvolution('dry-run');
     $('evoBaseBtn').onclick = () => startEvolution('baseline');
     $('evoFullBtn').onclick = () => startEvolution('full');
     $('evoStopBtn').onclick = cancelEvolution;
+    if (running) streamEvolutionJob(e.running);
   }
 
   async function refreshEvolution() {
@@ -547,10 +573,13 @@
   }
 
   function streamEvolutionJob(jid) {
+    if (!jid || (state.evoStreamId === jid && state.evoStream)) return;
     if (state.evoStream) state.evoStream.abort();
     const ctrl = new AbortController();
     state.evoStream = ctrl;
+    state.evoStreamId = jid;
     (async () => {
+      let finished = false;
       try {
         const resp = await fetch('/api/evolution/stream?job=' + encodeURIComponent(jid),
           { signal: ctrl.signal });
@@ -575,7 +604,8 @@
               log.textContent = (log.textContent + '\n' + chunk.line).split('\n').slice(-120).join('\n');
               log.scrollTop = log.scrollHeight;
             }
-            if (chunk.job && chunk.job.status !== 'running' && chunk.job.status !== 'queued') {
+            if (chunk.job && chunk.job.status !== 'running' && chunk.job.status !== 'queued' && !finished) {
+              finished = true;
               toast('自进化任务' + (chunk.job.status === 'done' ? '完成' : '结束') +
                 (chunk.job.result?.decision?.promoted ? ' · 模型已晋升' : ' · 模型未晋升'));
               await refreshEvolution();
@@ -583,18 +613,42 @@
           }
         }
       } catch { /* stream closed or drawer changed */ }
+      finally {
+        if (state.evoStream === ctrl) {
+          state.evoStream = null;
+          state.evoStreamId = null;
+        }
+      }
     })();
+  }
+
+  function collectEvoOpts() {
+    const clamp = (id, low, high, fallback) => {
+      const el = $(id);
+      if (!el) return fallback;
+      const n = Number(el.value);
+      return Number.isFinite(n) ? Math.max(low, Math.min(high, Math.round(n))) : fallback;
+    };
+    const opts = {
+      per_cycle: clamp('evoPerCycle', 1, 24, 6),
+      eval_limit: clamp('evoEvalLimit', 1, 8, 2),
+      eval_max_steps: clamp('evoEvalSteps', 1, 32, 4),
+      max_steps: clamp('evoMaxSteps', 1, 100, 12),
+      device: $('evoDevice')?.value === 'cpu' ? 'cpu' : 'auto',
+    };
+    state.evoOpts = opts;
+    localStorage.setItem('soj_evo_opts', JSON.stringify(opts));
+    return opts;
   }
 
   async function startEvolution(mode) {
     try {
       const data = await api('/api/evolution', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode }),
+        body: JSON.stringify({ mode, ...collectEvoOpts() }),
       });
       toast('已启动自进化任务：' + mode);
       await refreshEvolution();
-      streamEvolutionJob(data.job.id);
     } catch (err) { toast('启动失败：' + err.message, true); }
   }
 
@@ -748,6 +802,7 @@
     $('drawer').classList.add('hidden');
     $('scrim').classList.add('hidden');
     if (state.evoStream) { state.evoStream.abort(); state.evoStream = null; }
+    state.evoStreamId = null;
   }
 
   // -------------------------------------------------------------------------

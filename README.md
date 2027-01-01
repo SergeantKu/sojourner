@@ -20,7 +20,7 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 
 | 项目状态 | |
 | --- | --- |
-| 离线单测 | 77 项，全部通过（无需 API / GPU） |
+| 离线单测 | 86 项，全部通过（无需 API / GPU） |
 | 作者 | Shaojun Gu |
 | 许可证 | MIT（代码、SFT 数据、适配器权重） |
 | 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，84 步 / 16.8 分钟 |
@@ -122,7 +122,7 @@ sojourner/
 ├── scripts/
 │   └── publish_github.py # 一键创建公开 GitHub 仓库并推送（需自己的 token）
 ├── evolution/           # 自进化状态、逐轮历史与产物（git 忽略）
-├── tests/                # 77 项离线单测（脚本化假模型，无需 API / GPU）
+├── tests/                # 86 项离线单测（脚本化假模型，无需 API / GPU）
 ├── MODEL_CARD.md         # Sojourner-1.5B 模型卡
 ├── CONTRIBUTING.md       # 贡献指南
 ├── pyproject.toml        # 可安装包定义（core 零依赖，train 为可选依赖组）
@@ -152,9 +152,9 @@ sojourner web --port 8766            # 或 python -m sojourner.web.server
 
 **功能**：多会话管理（新建/全文搜索/置顶/重命名/删除/批量导出/清空）、Markdown 与代码块一键复制、SSE 流式输出与停止生成、重新生成/编辑消息、工具调用折叠展示、提示词库与 `/` 斜杠指令、文本/代码文件附加上下文、Markdown/JSON 导入导出、深浅主题、快捷键（⌘K 搜索 / Alt+N 新对话 / Esc 停止）、PWA manifest、移动端适配。
 
-**隐私与安全**：前端零外部请求（无 CDN、无统计脚本），HTTP 响应带 CSP / `nosniff` / `no-referrer` / `X-Frame-Options`；后端校验会话 ID、消息结构与生成参数，静态资源使用 `is_relative_to` 防止路径穿越；`/api/health` 实时报告本地模型在线状态，状态灯只反映实际生效后端。
+**隐私与安全**：前端零外部请求（无 CDN、无统计脚本），HTTP 响应带 CSP / `nosniff` / `no-referrer` / `X-Frame-Options`；同源策略拒绝跨源读取或篡改本地会话与自进化任务（不发送 CORS 通配符，校验 `Origin` / `Sec-Fetch-Site`），兼容 curl 等非浏览器客户端；后端校验 Content-Length、拒绝非标准 JSON 常量、校验会话 ID、消息结构与生成参数，静态资源使用 `is_relative_to` 防止路径穿越；`/api/health` 实时报告本地模型在线状态，状态灯只反映实际生效后端。
 
-**自进化面板**（侧栏「⟳ 自进化」）：把 `sojourner evolve` 引擎直接接入网页——查看轮次/通过率/已验证轨迹/晋升决策与历史，执行「干跑校验」「测量基线」「运行一轮」，并通过 SSE 实时查看日志、随时停止。任务复用同一 CLI 与晋升门，全程本地、不调用外部模型或平台 token。端点：`GET /api/evolution`、`POST /api/evolution`、`GET /api/evolution/jobs/<id>`、`POST /api/evolution/jobs/<id>/cancel`、`GET /api/evolution/stream?job=<id>`。
+**自进化面板**（侧栏「⟳ 自进化」）：把 `sojourner evolve` 引擎直接接入网页——查看轮次/通过率/已验证轨迹/晋升决策与历史，执行「干跑校验」「测量基线」「运行一轮」，并通过 SSE 实时查看日志、随时停止；可配置每轮合成数、评测样本数、评测/训练步数上限与训练设备，参数保存在浏览器并受服务端边界钳制。任务复用同一 CLI 与晋升门，全程本地、不调用外部模型或平台 token。端点：`GET /api/evolution`、`POST /api/evolution`、`GET /api/evolution/jobs/<id>`、`POST /api/evolution/jobs/<id>/cancel`、`GET /api/evolution/stream?job=<id>`。
 
 安全默认：回环地址（`127.0.0.1`）默认允许执行；公开部署（`HOST=0.0.0.0`）默认禁用训练执行，需显式设置 `SOJOURNER_EVOLUTION=1` 才开启。完整轮次需要本机 GPU 与 3.4GB 合并权重（GTX 1060 实测约 8 分钟），无 GPU 环境建议使用干跑校验。
 

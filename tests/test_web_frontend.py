@@ -1,0 +1,67 @@
+"""Guardrails for the dependency-free web client's regression fixes."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+APP_JS = ROOT / "sojourner/web/static/app.js"
+
+
+def _function_body(source: str, name: str) -> str:
+    start = source.find(f"function {name}(")
+    if start < 0:
+        return ""
+    brace = source.find("{", start)
+    depth = 0
+    for i in range(brace, len(source)):
+        if source[i] == "{":
+            depth += 1
+        elif source[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return source[brace:i + 1]
+    return ""
+
+
+class WebFrontendTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.source = APP_JS.read_text(encoding="utf-8")
+
+    def test_js_syntax_if_node_available(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        proc = subprocess.run([node, "--check", str(APP_JS)], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_empty_search_result_does_not_reference_undefined_q(self):
+        body = _function_body(self.source, "renderConvList")
+        self.assertIn("state.search.trim()", body)
+        self.assertNotIn("${q ?", body)
+
+    def test_evolution_stop_button_bound_while_running(self):
+        body = _function_body(self.source, "renderEvolutionBody")
+        binding = body.find("$('evoStopBtn').onclick")
+        early_return = body.find("if (running) streamEvolutionJob")
+        self.assertGreater(binding, 0)
+        self.assertGreater(early_return, 0)
+        self.assertLess(binding, early_return)
+
+    def test_evolution_stream_is_deduplicated(self):
+        body = _function_body(self.source, "streamEvolutionJob")
+        self.assertIn("state.evoStreamId === jid", body)
+        self.assertIn("state.evoStreamId = null", body)
+
+    def test_evolution_options_are_clamped_and_persisted(self):
+        body = _function_body(self.source, "collectEvoOpts")
+        self.assertIn("localStorage.setItem('soj_evo_opts'", body)
+        self.assertIn("Math.max(low, Math.min(high", body)
+
+
+if __name__ == "__main__":
+    unittest.main()
