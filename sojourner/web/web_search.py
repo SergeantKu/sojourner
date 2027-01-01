@@ -9,21 +9,30 @@ Provider chain (first successful one wins):
   2. DuckDuckGo HTML — https://html.duckduckgo.com/html/?q=...
   3. Wikipedia opensearch — reliable, always reachable fallback
 
+Responses are transparently gzip/deflate-decoded and transient network errors
+are retried (bounded), so the chain is resilient on flaky or rate-limited links.
+
 All network I/O goes through an injectable ``fetcher`` so the module is fully
 testable offline. The search is best-effort: failures are reported, never fatal.
 """
 from __future__ import annotations
 
+import gzip
 import html
 import json
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 
 USER_AGENT = ("Mozilla/5.0 (compatible; SojournerAI/0.1; "
               "+https://sojourner-ai.com)")
+BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
 TIMEOUT = 8
+MAX_RETRIES = 2
 MAX_RESULTS = 5
 MAX_QUERY = 300
 MAX_SNIPPET = 400
@@ -39,20 +48,61 @@ _DDG_SNIPPET_RE = re.compile(
     r'<a[^>]*class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</a>', re.S | re.I)
 
 
+def _unwrap_ddg(href: str) -> str:
+    """Resolve DuckDuckGo's /l/?uddg=... redirect wrapper to the real URL."""
+    href = html.unescape(href)
+    if "uddg=" in href:
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(href).query)
+        href = qs.get("uddg", [""])[0]
+    return href
+
+
 def _clean(text: str) -> str:
     return html.unescape(_TAG_RE.sub("", text or "")).strip()
 
 
+def _decode_body(resp) -> str:
+    """Read up to 512KB and transparently decompress gzip/deflate bodies."""
+    raw = resp.read(512 * 1024)
+    headers = resp.headers
+    encoding = (headers.get("Content-Encoding") or "").lower()
+    if encoding == "gzip":
+        raw = gzip.decompress(raw)
+    elif encoding == "deflate":
+        try:
+            raw = zlib.decompress(raw)
+        except zlib.error:
+            raw = zlib.decompress(raw, -zlib.MAX_WBITS)
+    charset = None
+    get_charset = getattr(headers, "get_content_charset", None)
+    if callable(get_charset):
+        charset = get_charset()
+    return raw.decode(charset or "utf-8", "replace")
+
+
 def _fetch(url: str, timeout: float = TIMEOUT) -> str:
-    req = urllib.request.Request(url, headers={
-        "User-Agent": USER_AGENT,
+    """Fetch with a browser-ish UA and bounded retries for flaky networks.
+
+    A single 8s timeout used to report "search unavailable" on transient drops;
+    retrying once or twice makes the key-free chain much more reliable.
+    """
+    headers = {
+        "User-Agent": BROWSER_UA,
         "Accept": "text/html,application/rss+xml,application/json;q=0.9,*/*;q=0.8",
+        "Accept-Encoding": "gzip, deflate",
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-    })
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read(512 * 1024)
-        charset = resp.headers.get_content_charset() or "utf-8"
-    return raw.decode(charset, "replace")
+    }
+    last_exc: Exception | None = None
+    for attempt in range(MAX_RETRIES):
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return _decode_body(resp)
+        except (urllib.error.URLError, OSError, TimeoutError) as exc:
+            last_exc = exc
+            if attempt < MAX_RETRIES - 1:
+                time.sleep(0.3 * (attempt + 1))
+    raise last_exc  # type: ignore[misc]
 
 
 def _url(url: str) -> str:
@@ -87,10 +137,7 @@ def _duckduckgo(query: str, limit: int, fetcher) -> list[dict]:
     snippets = _DDG_SNIPPET_RE.findall(data)
     results: list[dict] = []
     for i, (href, title_html) in enumerate(links):
-        href = html.unescape(href)
-        # DDG wraps the real destination in /l/?uddg=...
-        if "uddg=" in href:
-            href = urllib.parse.parse_qs(urllib.parse.urlparse(href).query).get("uddg", [""])[0]
+        href = _unwrap_ddg(href)
         if not _url(href):
             continue
         results.append({

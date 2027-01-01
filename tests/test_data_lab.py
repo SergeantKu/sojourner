@@ -151,6 +151,20 @@ class SandboxTests(unittest.TestCase):
         with self.assertRaises(data_lab.DataError):
             data_lab.run_python("import socket", cols, rows)
 
+    def test_memory_bomb_is_capped_not_fatal(self):
+        # A runaway allocation must fail inside the child (MemoryError), never
+        # OOM the host. On Windows this exercises the Job Object path.
+        cols, rows = ["a"], [{"a": "1"}]
+        code = "result = [0] * (4096 * 1024 * 1024 // 8)"  # ~4GB, far over the cap
+        out = data_lab.run_python(code, cols, rows, timeout=10)
+        # either the allocation failed, or the cap killed it before 512MB
+        self.assertIn("MemoryError", out.get("error", "") or out.get("stderr", ""))
+
+    def test_windows_job_runner_returns_none_off_windows(self):
+        # On POSIX there is no Job Object; the function must be a no-op there.
+        if os.name != "nt":
+            self.assertIsNone(data_lab._windows_job_runner(512))
+
     def test_public_host_policy(self):
         old = os.environ.pop("SOJOURNER_DATA_CODE", None)
         try:

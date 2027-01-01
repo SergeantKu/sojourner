@@ -7,9 +7,10 @@ third-party service or model token is ever contacted.
 
 Security model for ``run_python``:
     AST allow-list + restricted builtins + isolated subprocess + wall-clock
-    timeout + private working directory.  It is a convenience sandbox for
-    local, trusted deployments, NOT a hardened multi-tenant boundary.  On
-    public hosts code execution is disabled unless SOJOURNER_DATA_CODE=1.
+    timeout + private working directory + a memory ceiling (RLIMIT_AS on POSIX,
+    a Win32 Job Object on Windows).  It is a convenience sandbox for local,
+    trusted deployments, NOT a hardened multi-tenant boundary.  On public
+    hosts code execution is disabled unless SOJOURNER_DATA_CODE=1.
 """
 
 from __future__ import annotations
@@ -43,6 +44,10 @@ MAX_PREVIEW_ROWS = 200
 MAX_CODE_CHARS = 20000
 MAX_RESULT_ROWS = 2000
 CODE_TIMEOUT = 10
+# Subprocess memory ceiling (MiB). POSIX uses RLIMIT_AS; Windows uses a Win32
+# Job Object via ctypes. Caps runaway allocations (e.g. [0] * 10**9) so a bad
+# user script cannot exhaust the host and take down the whole service.
+CODE_MEMORY_MIB = 512
 
 TABLE_SUFFIXES = frozenset((".csv", ".tsv", ".txt", ".json", ".jsonl", ".ndjson", ".xlsx", ".xlsm"))
 CODE_SUFFIXES = frozenset((".py", ".js", ".ts", ".tsx", ".jsx", ".md", ".sql", ".sh", ".log", ".yml", ".yaml"))
@@ -863,6 +868,93 @@ def _json_safe(obj):
         return None
 
 
+def _windows_job_runner(memory_mib: int):
+    """Build a Windows-only launcher that caps a child's memory via a Win32
+    Job Object, using only the standard library (ctypes).
+
+    ``subprocess.Popen`` rejects ``preexec_fn`` on Windows, so we start the child
+    normally and immediately assign it to a Job Object carrying a
+    JOB_OBJECT_LIMIT_PROCESS_MEMORY ceiling. There is a tiny race window before
+    the assignment, but runaway allocations grow over time and the wall-clock
+    timeout remains the backstop; this is strictly stronger than no limit at all.
+    Returns a callable mirroring ``subprocess.run``'s relevant signature, or
+    ``None`` on non-Windows / import failure (caller falls back to plain ``run``).
+    """
+    if os.name != "nt" or memory_mib <= 0:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except Exception:
+        return None
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x00000100
+    JobObjectExtendedLimitInformation = 9
+    PROCESS_SET_QUOTA = 0x0100
+    PROCESS_TERMINATE = 0x0001
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+    class IO_COUNTERS(ctypes.Structure):
+        _fields_ = [("ReadOperationCount", ctypes.c_uint64),
+                    ("WriteOperationCount", ctypes.c_uint64),
+                    ("OtherOperationCount", ctypes.c_uint64),
+                    ("ReadTransferCount", ctypes.c_uint64),
+                    ("WriteTransferCount", ctypes.c_uint64),
+                    ("OtherTransferCount", ctypes.c_uint64)]
+
+    class JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64),
+                    ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t),
+                    ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    class JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+        _fields_ = [("BasicLimitInformation", JOBOBJECT_BASIC_LIMIT_INFORMATION),
+                    ("IoInfo", IO_COUNTERS),
+                    ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    def runner(args, input=None, capture_output=True, text=True, encoding="utf-8",
+               errors="replace", cwd=None, env=None, timeout=None, **ignored):
+        handle = kernel32.CreateJobObjectW(None, None)
+        if not handle:
+            return subprocess.run(args, input=input, capture_output=capture_output,
+                                  text=text, encoding=encoding, errors=errors,
+                                  cwd=cwd, env=env, timeout=timeout)
+        info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY
+        info.ProcessMemoryLimit = memory_mib * 1024 * 1024
+        kernel32.SetInformationJobObject(
+            handle, JobObjectExtendedLimitInformation, ctypes.byref(info), ctypes.sizeof(info))
+
+        proc = subprocess.Popen(args, stdin=subprocess.PIPE if input is not None else None,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                cwd=cwd, env=env, text=text, encoding=encoding,
+                                errors=errors)
+        desired = PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION
+        phandle = kernel32.OpenProcess(desired, False, proc.pid)
+        if phandle:
+            kernel32.AssignProcessToJobObject(handle, phandle)
+            kernel32.CloseHandle(phandle)
+        kernel32.CloseHandle(handle)
+        try:
+            out, err = proc.communicate(input=input, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, err = proc.communicate()
+            raise
+        return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+    return runner
+
+
 def run_python(code: str, columns: list[str], rows: list[dict],
                timeout: int = CODE_TIMEOUT, enabled: bool = True) -> dict:
     """Run user analysis code in a restricted, short-lived subprocess."""
@@ -880,18 +972,34 @@ def run_python(code: str, columns: list[str], rows: list[dict],
         with tempfile.TemporaryDirectory(prefix="soj_data_") as work:
             env = {"PATH": os.environ.get("PATH", ""), "PYTHONIOENCODING": "utf-8",
                    "PYTHONUTF8": "1", "TMPDIR": work, "TEMP": work, "TMP": work}
+            if os.name == "nt":
+                # Windows Python needs SYSTEMROOT to even start; carry it over.
+                for key in ("SYSTEMROOT", "SystemRoot", "WINDIR"):
+                    if key in os.environ:
+                        env[key] = os.environ[key]
             preexec = None
-            if hasattr(os, "setrlimit") and os.name == "posix":
+            if hasattr(os, "setrlimit") and os.name != "nt":
                 import resource
+                mem_bytes = CODE_MEMORY_MIB * 1024 * 1024
                 def preexec():
                     resource.setrlimit(resource.RLIMIT_CPU, (timeout + 1, timeout + 1))
                     resource.setrlimit(resource.RLIMIT_FSIZE, (8 * 1024 * 1024, 8 * 1024 * 1024))
-            proc = subprocess.run(
-                [sys.executable, "-I", "-c", RUNNER],
-                input=json.dumps(payload, ensure_ascii=False, allow_nan=False),
-                capture_output=True, text=True, encoding="utf-8", errors="replace",
-                cwd=work, env=env, timeout=timeout + 1, preexec_fn=preexec,
-            )
+                    # AS (address space) is the portable POSIX memory ceiling.
+                    resource.setrlimit(resource.RLIMIT_AS, (mem_bytes, mem_bytes))
+            win_runner = _windows_job_runner(CODE_MEMORY_MIB) if os.name == "nt" else None
+            if win_runner is not None:
+                proc = win_runner(
+                    [sys.executable, "-I", "-c", RUNNER],
+                    input=json.dumps(payload, ensure_ascii=False, allow_nan=False),
+                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    cwd=work, env=env, timeout=timeout + 1)
+            else:
+                proc = subprocess.run(
+                    [sys.executable, "-I", "-c", RUNNER],
+                    input=json.dumps(payload, ensure_ascii=False, allow_nan=False),
+                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    cwd=work, env=env, timeout=timeout + 1, preexec_fn=preexec,
+                )
     except subprocess.TimeoutExpired as exc:
         raise DataError(f"代码运行超过 {timeout} 秒，已终止") from exc
     marker = "@@" + token + "@@"

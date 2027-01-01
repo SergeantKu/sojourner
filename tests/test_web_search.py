@@ -56,6 +56,68 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(result["provider"], "wikipedia")
         self.assertEqual(result["results"][0]["title"], "Title A")
 
+    def test_decode_body_handles_gzip(self):
+        import gzip
+        body = b"hello sojourner"
+        raw = gzip.compress(body)
+
+        class Resp:
+            headers = {"Content-Encoding": "gzip"}
+            def read(self, n): return raw
+            def get_content_charset(self): return None
+        self.assertEqual(web_search._decode_body(Resp()), "hello sojourner")
+
+    def test_decode_body_handles_deflate(self):
+        import zlib
+        body = "压缩测试".encode("utf-8")
+        raw = zlib.compress(body)
+
+        class Resp:
+            headers = {"Content-Encoding": "deflate"}
+            def read(self, n): return raw
+            def get_content_charset(self): return "utf-8"
+        self.assertEqual(web_search._decode_body(Resp()), "压缩测试")
+
+    def test_decode_body_plain_text(self):
+        class Resp:
+            headers = {}
+            def read(self, n): return "plain".encode()
+            def get_content_charset(self): return None
+        self.assertEqual(web_search._decode_body(Resp()), "plain")
+
+    def test_fetch_retries_then_raises(self):
+        from unittest import mock
+        calls = {"n": 0}
+        def flaky(url, timeout):
+            calls["n"] += 1
+            raise OSError("boom")
+        with mock.patch.object(web_search.urllib.request, "urlopen", side_effect=flaky), \
+             mock.patch.object(web_search.time, "sleep", return_value=None):
+            with self.assertRaises(OSError):
+                web_search._fetch("https://x")
+        self.assertEqual(calls["n"], web_search.MAX_RETRIES)
+
+    def test_fetch_succeeds_after_retry(self):
+        from unittest import mock
+        calls = {"n": 0}
+
+        class FakeResp:
+            headers = {}
+            def read(self, n): return b"ok"
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        def flaky_then_ok(url, timeout):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise OSError("transient")
+            return FakeResp()
+
+        with mock.patch.object(web_search.urllib.request, "urlopen", side_effect=flaky_then_ok), \
+             mock.patch.object(web_search.time, "sleep", return_value=None):
+            self.assertEqual(web_search._fetch("https://x"), "ok")
+        self.assertEqual(calls["n"], 2)
+
     def test_all_providers_fail_reports_error(self):
         result = web_search.search("q", fetcher=fetcher_for({"": OSError("offline")}))
         self.assertIsNone(result["provider"])
