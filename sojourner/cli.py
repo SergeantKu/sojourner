@@ -48,8 +48,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if args.local_model:
         from .local_hf import LocalHFLLM
         llm = LocalHFLLM(args.local_model, max_new_tokens=args.max_new_tokens,
-                         samples=args.samples, temperature=args.temperature)
-        print(f"mode=local model={llm.model}  max_new_tokens={args.max_new_tokens}  samples={args.samples}")
+                         samples=args.samples, temperature=args.temperature, device=args.device)
+        print(f"mode=local model={llm.model}  device={args.device}  max_new_tokens={args.max_new_tokens}  samples={args.samples}")
     else:
         llm = OpenAICompatLLM(base_url=args.base_url, api_key=args.api_key, model=args.model)
         print(f"mode=api model={llm.model}  endpoint={llm.base_url}")
@@ -63,6 +63,25 @@ def _cmd_run(args: argparse.Namespace) -> int:
     print(result.final)
     print(f"trace: {result.trace_path}")
     return 0 if result.success else 1
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    from .local_hf import LocalHFLLM
+    from .serve import build_server
+
+    llm = LocalHFLLM(args.local_model, max_new_tokens=args.max_new_tokens,
+                     samples=args.samples, temperature=args.temperature, device=args.device)
+    httpd = build_server(llm, model_name=args.model_name, host=args.host, port=args.port,
+                         api_key=args.api_key)
+    print(f"Sojourner local server: http://{args.host}:{args.port}/v1  (model={args.model_name}, device={args.device})")
+    print("OpenAI-compatible endpoints: GET /v1/models, POST /v1/chat/completions (stream=false). Ctrl+C to stop.")
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\nstopped")
+    finally:
+        httpd.server_close()
+    return 0
 
 
 def _cmd_export(args: argparse.Namespace) -> int:
@@ -94,6 +113,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="--local-model best-of-N sampled candidates (1 = greedy)")
     run.add_argument("--temperature", type=float, default=0.7,
                      help="sampling temperature used when --samples > 1")
+    run.add_argument("--device", choices=("cuda", "cpu"), default="cuda",
+                     help="device for --local-model (cpu uses fp32 and is slow but needs no GPU)")
     run.add_argument("--max-steps", type=int, default=12)
     run.add_argument("--quiet", action="store_true", help="do not print per-step progress lines")
     run.add_argument("--trace-dir", default=None, help="where to write trace jsonl (default: <ws>/.sojourner/traces)")
@@ -103,6 +124,18 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("trace", help="trace file or directory")
     export.add_argument("-o", "--out", required=True)
     export.set_defaults(func=_cmd_export)
+
+    serve = sub.add_parser("serve", help="serve a merged Sojourner model on a local OpenAI-compatible endpoint")
+    serve.add_argument("--local-model", required=True, help="path to a merged local checkpoint (fp16)")
+    serve.add_argument("--model-name", default="sojourner-1.5b", help="model id reported by /v1/models")
+    serve.add_argument("--host", default="127.0.0.1", help="bind address (default: localhost only)")
+    serve.add_argument("--port", type=int, default=8765)
+    serve.add_argument("--max-new-tokens", type=int, default=512)
+    serve.add_argument("--samples", type=int, default=1, help="best-of-N candidates per reply (1 = greedy)")
+    serve.add_argument("--temperature", type=float, default=0.7)
+    serve.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
+    serve.add_argument("--api-key", default=None, help="optional Bearer token clients must send")
+    serve.set_defaults(func=_cmd_serve)
     return parser
 
 

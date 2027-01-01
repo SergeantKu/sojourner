@@ -77,6 +77,17 @@ python -m sojourner.cli run "Create hello.py that prints 'hi' and run it." \
   --local-model checkpoints/sojourner-lora-merged --mode auto --workspace ./playground
 ```
 
+Serve it as a local OpenAI-compatible endpoint (no network, no platform tokens, unlimited calls):
+
+```bash
+sojourner serve --local-model checkpoints/sojourner-lora-merged --port 8765
+curl http://127.0.0.1:8765/v1/chat/completions -H "Content-Type: application/json" \
+  -d '{"model": "sojourner-1.5b", "messages": [{"role": "user", "content": "hi"}]}'
+```
+
+Endpoints: `GET /v1/models`, `POST /v1/chat/completions` (`stream=false`, OpenAI `tool_calls` format).
+Use `--device cpu` on machines without a GPU (fp32, slow).
+
 Merge the adapter yourself:
 
 ```python

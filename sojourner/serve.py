@@ -1,0 +1,144 @@
+"""Local OpenAI-compatible HTTP server for Sojourner models (standard library only).
+
+Everything stays on this machine: no external API, no platform tokens, no rate
+limits. Clients that speak the OpenAI protocol (the ``openai`` Python package,
+Continue, Cline, chat UIs, curl, ...) can point at it:
+
+    sojourner serve --local-model checkpoints/sojourner-lora-merged --port 8765
+
+    curl http://127.0.0.1:8765/v1/chat/completions \
+      -H "Content-Type: application/json" \
+      -d '{"model": "sojourner-1.5b", "messages": [{"role": "user", "content": "hi"}]}'
+
+Endpoints:
+  GET  /v1/models
+  POST /v1/chat/completions   (stream=false only; tool calls returned in OpenAI format)
+  GET  /health
+"""
+
+from __future__ import annotations
+
+import json
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from .llm import LLMResponse
+
+
+def make_completion(response: LLMResponse, model: str) -> dict:
+    """Convert an internal LLMResponse into an OpenAI chat.completion object."""
+    has_calls = bool(response.tool_calls)
+    message: dict = {
+        "role": "assistant",
+        "content": (response.content or None) if has_calls else (response.content or ""),
+    }
+    if has_calls:
+        message["tool_calls"] = [{
+            "id": call.id,
+            "type": "function",
+            "function": {"name": call.name, "arguments": json.dumps(call.arguments, ensure_ascii=False)},
+        } for call in response.tool_calls]
+    return {
+        "id": f"chatcmpl-{uuid.uuid4().hex[:24]}",
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": model,
+        "choices": [{
+            "index": 0,
+            "message": message,
+            "finish_reason": "tool_calls" if has_calls else "stop",
+        }],
+        "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+    }
+
+
+class SojournerHandler(BaseHTTPRequestHandler):
+    server_version = "Sojourner/0.1"
+    llm = None          # set on the subclass returned by make_handler()
+    model_name = "sojourner-1.5b"
+    api_key: str | None = None
+
+    # -- helpers -----------------------------------------------------------
+    def log_message(self, fmt: str, *args) -> None:  # concise access log
+        print(f"[serve] {self.address_string()} - {fmt % args}", flush=True)
+
+    def _send_json(self, status: int, payload: dict) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _error(self, status: int, message: str, kind: str = "invalid_request_error") -> None:
+        self._send_json(status, {"error": {"message": message, "type": kind}})
+
+    def _authorized(self) -> bool:
+        if not self.api_key:
+            return True
+        return self.headers.get("Authorization", "") == f"Bearer {self.api_key}"
+
+    def _path(self) -> str:
+        return self.path.split("?", 1)[0].rstrip("/")
+
+    # -- routes ------------------------------------------------------------
+    def do_OPTIONS(self) -> None:
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.end_headers()
+
+    def do_GET(self) -> None:
+        path = self._path()
+        if path == "/v1/models":
+            self._send_json(200, {
+                "object": "list",
+                "data": [{"id": self.model_name, "object": "model",
+                          "created": int(time.time()), "owned_by": "sojourner"}],
+            })
+        elif path in ("", "/health"):
+            self._send_json(200, {"status": "ok", "model": self.model_name})
+        else:
+            self._error(404, f"unknown path: {self.path}")
+
+    def do_POST(self) -> None:
+        if self._path() != "/v1/chat/completions":
+            self._error(404, f"unknown path: {self.path}")
+            return
+        if not self._authorized():
+            self._error(401, "invalid or missing API key", "authentication_error")
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("request body must be a JSON object")
+            messages = payload.get("messages")
+            if not isinstance(messages, list) or not messages:
+                raise ValueError("messages must be a non-empty list")
+            if payload.get("stream"):
+                raise ValueError("stream=true is not supported; use stream=false")
+        except Exception as exc:
+            self._error(400, str(exc))
+            return
+        try:
+            response = self.llm.chat(messages, tools=payload.get("tools"))
+        except Exception as exc:  # keep the server alive on model errors
+            self._error(500, f"model error: {exc}", "server_error")
+            return
+        self._send_json(200, make_completion(response, str(payload.get("model") or self.model_name)))
+
+
+def make_handler(llm, model_name: str = "sojourner-1.5b", api_key: str | None = None):
+    return type("BoundSojournerHandler", (SojournerHandler,), {
+        "llm": llm, "model_name": model_name, "api_key": api_key,
+    })
+
+
+def build_server(llm, model_name: str = "sojourner-1.5b", host: str = "127.0.0.1",
+                 port: int = 8765, api_key: str | None = None) -> ThreadingHTTPServer:
+    """Create a threaded HTTP server; caller runs serve_forever()."""
+    return ThreadingHTTPServer((host, port), make_handler(llm, model_name, api_key))

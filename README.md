@@ -9,7 +9,7 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 
 | 项目状态 | |
 | --- | --- |
-| 离线单测 | 32 项，全部通过（无需 API / GPU） |
+| 离线单测 | 38 项，全部通过（无需 API / GPU） |
 | 许可证 | MIT（代码、SFT 数据、适配器权重） |
 | 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，84 步 / 16.8 分钟 |
 | 模型卡 | [MODEL_CARD.md](MODEL_CARD.md) |
@@ -18,6 +18,7 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 
 - **纯标准库 Agent 核心**：工具注册表、分层权限门、步数预算、上下文压缩、JSONL 轨迹记录、实时步骤输出。
 - **多种后端**：任意 OpenAI 兼容端点（DeepSeek API、vLLM、Ollama……）或本地 fp16 Hugging Face 模型（默认贪心，可选 best-of-N 采样挑选有效工具调用）。
+- **本地 OpenAI 兼容服务**：`sojourner serve` 在本机起 `/v1/chat/completions`，不联网、零平台 token、无限次调用，任何 OpenAI 客户端可直接接入。
 - **真实的 SFT 流水线**：运行轨迹 → `{"messages": [...]}` 数据集 → LoRA/QLoRA 训练 → 合并权重。
 - **DeepSeek 原生工具协议**：`native_format.py` 统一训练渲染与本地推理解析，绕开原版聊天模板的缺陷。
 - **小而透明**：没有魔法依赖，README 里的每个命令都在本仓库实测过。
@@ -79,7 +80,8 @@ sojourner/
 │   ├── agent.py          #   Agent 循环、步数预算、上下文压缩
 │   ├── trace.py          #   轨迹记录与 SFT 导出
 │   ├── native_format.py  #   DeepSeek 原生工具调用格式的渲染与解析
-│   ├── local_hf.py       #   本地 HF 推理后端（fp16 单卡，接 --local-model）
+│   ├── local_hf.py       #   本地 HF 推理后端（fp16 单卡 / cpu，接 --local-model）
+│   ├── serve.py          #   本地 OpenAI 兼容 HTTP 服务（stdlib，零平台 token）
 │   └── cli.py            #   命令行入口
 ├── data/
 │   ├── seed_tasks.jsonl  #   8 个自拟沙箱任务，用于采集轨迹和评测
@@ -88,7 +90,7 @@ sojourner/
 ├── train/
 │   ├── train_lora.py     # LoRA / QLoRA SFT 训练脚本（支持 --merge / --val-ratio / --assistant-only / 早停）
 │   └── eval_agent.py     # 种子任务端到端评测（产物/命令检查，支持 --local-model）
-├── tests/                # 32 项离线单测（脚本化假模型，无需 API / GPU）
+├── tests/                # 38 项离线单测（脚本化假模型，无需 API / GPU）
 ├── MODEL_CARD.md         # Sojourner-1.5B 模型卡
 ├── CONTRIBUTING.md       # 贡献指南
 ├── pyproject.toml        # 可安装包定义（core 零依赖，train 为可选依赖组）
@@ -104,6 +106,37 @@ sojourner/
 | 循环 + 步数上限 + 显式收尾 | `agent.py`：每一步记录 assistant 回复与工具结果，必须调用 `finish` 才算成功 |
 | 上下文变长后压缩旧工具输出 | `agent.py::_compact` |
 | 把运行过程沉淀为训练数据 | `trace.py`：每次运行写 JSONL 轨迹，成功运行可导出 `{"messages": [...]}` |
+
+## 本地模型服务（零 token、无限使用）
+
+训练好的权重（MIT）可以完全离线地在本机起一个 OpenAI 兼容服务，不调用任何外部 API、没有平台 token 与次数限制：
+
+```bash
+sojourner serve --local-model checkpoints/sojourner-lora-merged --port 8765
+# 无 GPU 的机器可用 --device cpu（fp32，较慢但能跑）
+```
+
+另开终端或用任意 OpenAI 客户端（`openai` Python 包、Cline、Continue 等）指向 `http://127.0.0.1:8765/v1`：
+
+```bash
+curl http://127.0.0.1:8765/v1/chat/completions -H "Content-Type: application/json" \
+  -d '{"model": "sojourner-1.5b", "messages": [{"role": "user", "content": "hi"}]}'
+```
+
+本机实测（v5 模型）：`GET /v1/models` 返回 200；`POST /v1/chat/completions` 返回标准 OpenAI 响应，
+模型直接给出 `finish_reason: "tool_calls"` 与 `write_file` 参数：
+
+```json
+{"choices":[{"index":0,"message":{"role":"assistant","content":null,
+  "tool_calls":[{"id":"call_1","type":"function",
+    "function":{"name":"write_file","arguments":"{\"path\": \"hello.py\", \"content\": \"print('hi from local Sojourner');\\n\"}"}}]},
+  "finish_reason":"tool_calls"}]}
+```
+
+- 端点：`GET /v1/models`、`GET /health`、`POST /v1/chat/completions`（仅 `stream=false`；`tools` 透传，工具调用以 OpenAI `tool_calls` 格式返回）。
+- 可选 `--api-key` 要求 `Authorization: Bearer <key>`；默认只监听 `127.0.0.1`。
+- 全部推理在本机完成：不联网、不消耗任何 AI 平台 token、可无限次调用；费用只有自己的电和硬件。
+- 局限：当前 1.5B 权重仍处于「协议可跑、任务能力很弱」阶段（种子评测 0/4），适合本地协议演示或换更强底座后的接入层；不要期待它替代云端大模型。
 
 ## 采集轨迹 → 导出 SFT 数据
 

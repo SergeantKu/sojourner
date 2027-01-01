@@ -33,8 +33,9 @@ def pick_best(responses: list[LLMResponse]) -> LLMResponse:
 
 
 class LocalHFLLM(ChatModel):
-    def __init__(self, model_path: str, max_new_tokens: int = 512, dtype: str = "float16",
-                 samples: int = 1, temperature: float = 0.7, seed: int | None = 42):
+    def __init__(self, model_path: str, max_new_tokens: int = 512, dtype: str | None = None,
+                 samples: int = 1, temperature: float = 0.7, seed: int | None = 42,
+                 device: str = "cuda"):
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -44,9 +45,16 @@ class LocalHFLLM(ChatModel):
         self.samples = max(1, int(samples))
         self.temperature = float(temperature)
         self.seed = seed
+        self.device = device
+        if device == "cpu":
+            torch_dtype = torch.float32 if dtype is None else getattr(torch, dtype)
+            device_map = {"": "cpu"}
+        else:
+            torch_dtype = torch.float16 if dtype is None else getattr(torch, dtype)
+            device_map = {"": 0}
         self.tokenizer = AutoTokenizer.from_pretrained(self.model)
         self.net = AutoModelForCausalLM.from_pretrained(
-            self.model, torch_dtype=getattr(torch, dtype), device_map={"": 0})
+            self.model, torch_dtype=torch_dtype, device_map=device_map)
         self.net.eval()
         # Greedy by default: clear sampling params so generate() does not warn on every call.
         generation = self.net.generation_config

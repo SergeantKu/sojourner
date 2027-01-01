@@ -1,0 +1,119 @@
+"""Tests for the local OpenAI-compatible HTTP server (uses a fake model, no torch)."""
+
+from __future__ import annotations
+
+import json
+import sys
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from sojourner.llm import ChatModel, LLMResponse, ToolCall  # noqa: E402
+from sojourner.serve import build_server, make_completion  # noqa: E402
+
+
+class FakeLLM(ChatModel):
+    def __init__(self, response: LLMResponse):
+        self.response = response
+        self.seen: list[list[dict]] = []
+
+    def chat(self, messages, tools=None, temperature=0.2):
+        self.seen.append(messages)
+        return self.response
+
+
+class ServeTests(unittest.TestCase):
+    def start(self, response: LLMResponse, api_key: str | None = None):
+        self.llm = FakeLLM(response)
+        self.httpd = build_server(self.llm, model_name="sojourner-test", port=0, api_key=api_key)
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+
+    def tearDown(self):
+        if getattr(self, "httpd", None):
+            self.httpd.shutdown()
+            self.httpd.server_close()
+            self.thread.join(timeout=2)
+
+    def request(self, method: str, path: str, payload: dict | None = None,
+                headers: dict | None = None) -> tuple[int, dict]:
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        request = urllib.request.Request(self.base + path, data=data, method=method,
+                                         headers={"Content-Type": "application/json", **(headers or {})})
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return response.status, json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode("utf-8"))
+
+    def test_models_endpoint(self):
+        self.start(LLMResponse(content="ok"))
+        status, body = self.request("GET", "/v1/models")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["data"][0]["id"], "sojourner-test")
+        self.assertEqual(body["object"], "list")
+
+    def test_plain_completion(self):
+        self.start(LLMResponse(content="hello from Sojourner"))
+        status, body = self.request("POST", "/v1/chat/completions", {
+            "model": "sojourner-test",
+            "messages": [{"role": "user", "content": "say hi"}],
+        })
+        self.assertEqual(status, 200)
+        choice = body["choices"][0]
+        self.assertEqual(choice["message"]["role"], "assistant")
+        self.assertEqual(choice["message"]["content"], "hello from Sojourner")
+        self.assertEqual(choice["finish_reason"], "stop")
+        self.assertEqual(self.llm.seen[0][0]["content"], "say hi")
+
+    def test_tool_call_completion(self):
+        self.start(LLMResponse(tool_calls=[ToolCall(
+            id="call_1", name="write_file", arguments={"path": "a.txt", "content": "x"})]))
+        status, body = self.request("POST", "/v1/chat/completions", {
+            "messages": [{"role": "user", "content": "create a.txt"}],
+        })
+        self.assertEqual(status, 200)
+        choice = body["choices"][0]
+        self.assertEqual(choice["finish_reason"], "tool_calls")
+        self.assertIsNone(choice["message"]["content"])
+        call = choice["message"]["tool_calls"][0]
+        self.assertEqual(call["id"], "call_1")
+        self.assertEqual(call["function"]["name"], "write_file")
+        self.assertEqual(json.loads(call["function"]["arguments"]), {"path": "a.txt", "content": "x"})
+
+    def test_optional_api_key(self):
+        self.start(LLMResponse(content="ok"), api_key="secret")
+        status, _ = self.request("POST", "/v1/chat/completions",
+                                 {"messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(status, 401)
+        status, body = self.request("POST", "/v1/chat/completions",
+                                    {"messages": [{"role": "user", "content": "hi"}]},
+                                    headers={"Authorization": "Bearer secret"})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["choices"][0]["message"]["content"], "ok")
+
+    def test_bad_requests(self):
+        self.start(LLMResponse(content="ok"))
+        self.assertEqual(self.request("POST", "/v1/chat/completions", {})[0], 400)
+        self.assertEqual(self.request("POST", "/v1/chat/completions", {"messages": []})[0], 400)
+        self.assertEqual(self.request("POST", "/v1/chat/completions", {
+            "messages": [{"role": "user", "content": "hi"}], "stream": True})[0], 400)
+        self.assertEqual(self.request("GET", "/nope")[0], 404)
+
+    def test_make_completion_with_and_without_calls(self):
+        plain = make_completion(LLMResponse(content=""), "m")
+        self.assertEqual(plain["choices"][0]["message"]["content"], "")
+        self.assertEqual(plain["choices"][0]["finish_reason"], "stop")
+        with_call = make_completion(LLMResponse(tool_calls=[ToolCall("c", "finish", {"summary": "d"})]), "m")
+        self.assertIsNone(with_call["choices"][0]["message"]["content"])
+        self.assertEqual(with_call["choices"][0]["finish_reason"], "tool_calls")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
