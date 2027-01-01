@@ -6,6 +6,11 @@ ToolCall objects. Intended for local use on a small GPU:
 
     python -m sojourner.cli run "create hello.py and run it" \
         --local-model checkpoints/sojourner-lora-merged --mode auto --workspace ./playground
+
+Greedy decoding is the default. With ``samples > 1`` the backend samples up to N
+candidates (temperature/top_p) and keeps the first candidate that parses into at
+least one tool call, or the longest non-empty reply if none does. This rescues
+runs where one greedy sample falls into a degenerate loop.
 """
 
 from __future__ import annotations
@@ -14,19 +19,36 @@ from .llm import ChatModel, LLMResponse
 from .native_format import EOS, parse_assistant_text, render_transcript
 
 
+def score_response(response: LLMResponse) -> tuple[int, int]:
+    """Rank candidates: a valid tool call beats any plain reply; then longer content wins."""
+    if response.tool_calls:
+        return (1000 + min(len(response.content), 500), len(response.content))
+    return (len(response.content.strip()), 0)
+
+
+def pick_best(responses: list[LLMResponse]) -> LLMResponse:
+    if not responses:
+        return LLMResponse()
+    return max(responses, key=score_response)
+
+
 class LocalHFLLM(ChatModel):
-    def __init__(self, model_path: str, max_new_tokens: int = 256, dtype: str = "float16"):
+    def __init__(self, model_path: str, max_new_tokens: int = 512, dtype: str = "float16",
+                 samples: int = 1, temperature: float = 0.7, seed: int | None = 42):
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
         self.torch = torch
         self.model = str(model_path)  # string name used for trace metadata
         self.max_new_tokens = max_new_tokens
+        self.samples = max(1, int(samples))
+        self.temperature = float(temperature)
+        self.seed = seed
         self.tokenizer = AutoTokenizer.from_pretrained(self.model)
         self.net = AutoModelForCausalLM.from_pretrained(
             self.model, torch_dtype=getattr(torch, dtype), device_map={"": 0})
         self.net.eval()
-        # Greedy decoding only: drop sampling params so generate() does not warn on every call.
+        # Greedy by default: clear sampling params so generate() does not warn on every call.
         generation = self.net.generation_config
         generation.do_sample = False
         for field in ("temperature", "top_p", "top_k"):
@@ -35,15 +57,36 @@ class LocalHFLLM(ChatModel):
         self.eos_ids = [self.tokenizer.convert_tokens_to_ids(EOS), self.tokenizer.eos_token_id]
         self.pad_id = self.tokenizer.pad_token_id or self.eos_ids[-1]
 
+    def _generate(self, encoded: dict, sampling: bool) -> str:
+        kwargs: dict = {
+            "max_new_tokens": self.max_new_tokens,
+            "do_sample": sampling,
+            "eos_token_id": self.eos_ids,
+            "pad_token_id": self.pad_id,
+        }
+        if sampling:
+            kwargs["temperature"] = self.temperature
+            kwargs["top_p"] = 0.95
+        with self.torch.no_grad():
+            generated = self.net.generate(**encoded, **kwargs)
+        new_tokens = generated[0][encoded["input_ids"].shape[1]:]
+        return self.tokenizer.decode(new_tokens, skip_special_tokens=False)
+
     def chat(self, messages: list[dict], tools: list[dict] | None = None,
              temperature: float = 0.2) -> LLMResponse:
         prompt = render_transcript(messages, add_generation_prompt=True)
         encoded = self.tokenizer(prompt, return_tensors="pt").to(self.net.device)
-        with self.torch.no_grad():
-            generated = self.net.generate(
-                **encoded, max_new_tokens=self.max_new_tokens, do_sample=False,
-                eos_token_id=self.eos_ids, pad_token_id=self.pad_id)
-        new_tokens = generated[0][encoded["input_ids"].shape[1]:]
-        text = self.tokenizer.decode(new_tokens, skip_special_tokens=False)
-        content, calls = parse_assistant_text(text)
-        return LLMResponse(content=content, tool_calls=calls)
+        if self.samples <= 1:
+            content, calls = parse_assistant_text(self._generate(encoded, sampling=False))
+            return LLMResponse(content=content, tool_calls=calls)
+
+        responses: list[LLMResponse] = []
+        for attempt in range(self.samples):
+            if self.seed is not None:
+                self.torch.manual_seed(self.seed + attempt)
+            content, calls = parse_assistant_text(self._generate(encoded, sampling=True))
+            response = LLMResponse(content=content, tool_calls=calls)
+            responses.append(response)
+            if calls:  # first candidate with a valid tool call is good enough
+                break
+        return pick_best(responses)

@@ -63,6 +63,10 @@ def main() -> int:
     parser.add_argument("--local-model", default=None,
                         help="path to a merged local Sojourner checkpoint (fp16, CUDA) instead of an HTTP endpoint")
     parser.add_argument("--max-new-tokens", type=int, default=512, help="generation cap for --local-model")
+    parser.add_argument("--samples", type=int, default=1,
+                        help="best-of-N sampled candidates per step for --local-model (1 = greedy)")
+    parser.add_argument("--temperature", type=float, default=0.7,
+                        help="sampling temperature used when --samples > 1")
     parser.add_argument("--workdir", default=str(ROOT / "eval_runs"))
     parser.add_argument("--limit", type=int, default=0, help="0 = all tasks")
     parser.add_argument("--max-steps", type=int, default=12)
@@ -76,7 +80,8 @@ def main() -> int:
     run_root = Path(args.workdir) / stamp
     if args.local_model:
         from sojourner.local_hf import LocalHFLLM
-        llm = LocalHFLLM(args.local_model, max_new_tokens=args.max_new_tokens)
+        llm = LocalHFLLM(args.local_model, max_new_tokens=args.max_new_tokens,
+                         samples=args.samples, temperature=args.temperature)
         model_name = args.local_model
     else:
         llm = OpenAICompatLLM(base_url=args.base_url, api_key=args.api_key, model=args.model)

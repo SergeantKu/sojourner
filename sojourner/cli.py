@@ -47,8 +47,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
     workspace = Path(args.workspace).resolve()
     if args.local_model:
         from .local_hf import LocalHFLLM
-        llm = LocalHFLLM(args.local_model, max_new_tokens=args.max_new_tokens)
-        print(f"mode=local model={llm.model}  max_new_tokens={args.max_new_tokens}")
+        llm = LocalHFLLM(args.local_model, max_new_tokens=args.max_new_tokens,
+                         samples=args.samples, temperature=args.temperature)
+        print(f"mode=local model={llm.model}  max_new_tokens={args.max_new_tokens}  samples={args.samples}")
     else:
         llm = OpenAICompatLLM(base_url=args.base_url, api_key=args.api_key, model=args.model)
         print(f"mode=api model={llm.model}  endpoint={llm.base_url}")
@@ -89,6 +90,10 @@ def build_parser() -> argparse.ArgumentParser:
                      help="path to a merged local Sojourner checkpoint (fp16, CUDA)")
     run.add_argument("--max-new-tokens", type=int, default=512,
                      help="generation cap for --local-model (tool calls can be long)")
+    run.add_argument("--samples", type=int, default=1,
+                     help="--local-model best-of-N sampled candidates (1 = greedy)")
+    run.add_argument("--temperature", type=float, default=0.7,
+                     help="sampling temperature used when --samples > 1")
     run.add_argument("--max-steps", type=int, default=12)
     run.add_argument("--quiet", action="store_true", help="do not print per-step progress lines")
     run.add_argument("--trace-dir", default=None, help="where to write trace jsonl (default: <ws>/.sojourner/traces)")

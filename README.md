@@ -9,7 +9,7 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 
 | 项目状态 | |
 | --- | --- |
-| 离线单测 | 29 项，全部通过（无需 API / GPU） |
+| 离线单测 | 32 项，全部通过（无需 API / GPU） |
 | 许可证 | MIT（代码、SFT 数据、适配器权重） |
 | 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，84 步 / 16.8 分钟 |
 | 模型卡 | [MODEL_CARD.md](MODEL_CARD.md) |
@@ -17,7 +17,7 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 ## 特性
 
 - **纯标准库 Agent 核心**：工具注册表、分层权限门、步数预算、上下文压缩、JSONL 轨迹记录、实时步骤输出。
-- **多种后端**：任意 OpenAI 兼容端点（DeepSeek API、vLLM、Ollama……）或本地 fp16 Hugging Face 模型。
+- **多种后端**：任意 OpenAI 兼容端点（DeepSeek API、vLLM、Ollama……）或本地 fp16 Hugging Face 模型（默认贪心，可选 best-of-N 采样挑选有效工具调用）。
 - **真实的 SFT 流水线**：运行轨迹 → `{"messages": [...]}` 数据集 → LoRA/QLoRA 训练 → 合并权重。
 - **DeepSeek 原生工具协议**：`native_format.py` 统一训练渲染与本地推理解析，绕开原版聊天模板的缺陷。
 - **小而透明**：没有魔法依赖，README 里的每个命令都在本仓库实测过。
@@ -88,7 +88,7 @@ sojourner/
 ├── train/
 │   ├── train_lora.py     # LoRA / QLoRA SFT 训练脚本（支持 --merge / --val-ratio / --assistant-only / 早停）
 │   └── eval_agent.py     # 种子任务端到端评测（产物/命令检查，支持 --local-model）
-├── tests/                # 29 项离线单测（脚本化假模型，无需 API / GPU）
+├── tests/                # 32 项离线单测（脚本化假模型，无需 API / GPU）
 ├── MODEL_CARD.md         # Sojourner-1.5B 模型卡
 ├── CONTRIBUTING.md       # 贡献指南
 ├── pyproject.toml        # 可安装包定义（core 零依赖，train 为可选依赖组）
@@ -198,6 +198,9 @@ PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:64 python -u train/train_lora.py \
   - `todo_cli` 0/3：共 7 步，写了 `todo.json` 但未写出 `todo.py`
   - `csv_summary` 2/3：`data.csv` 与 `csv_summary.py` 都已写出，但脚本 `print(next(iter(rows))` 缺右括号，`SyntaxError` 导致命令检查失败
   与 v4（`mathops` 2/3、`csv_summary` 1/3）相比，v5 的进展分散在不同任务上，整体仍为 0/4；1.5B 模型写出长脚本仍不可靠。
+- best-of-N 采样实验（`--samples 3 --temperature 0.7 --limit 3 --max-steps 8`）：
+  **passed 0/3，completed 3/3**。`mathops` 不再第 1 步空回复，而是走满 7 步并写出 `test_mathops.py`（缺 `mathops.py`，导入失败）；
+  `word_count` 1/3、`todo_cli` 0/3。采样选择能救回重复退化的起始，但没有把任何任务推过产物校验。
 
 ## 已知局限
 
@@ -207,7 +210,8 @@ PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:64 python -u train/train_lora.py \
 - 模型在较长任务上仍会生成重复退化内容、空回复或代码语法错误（少括号、测试类未继承 `TestCase` 等），导致评测失败；
   评测 0/4 说明 1.5B 底座 + 48 条 SFT 数据还不足以支撑独立开发任务。
 - `--assistant-only` 仅支持 DeepSeek 原生格式的 tokenizer；训练脚本要求在 transformers < 5 上运行。
-- 本地推理为贪心解码、fp16、单卡加载，6GB 显存下 `1.5B` 可用；更大的底座请用 `--qlora` 并准备更大显存。
+- 本地推理为 fp16、单卡加载，6GB 显存下 `1.5B` 可用；默认贪心解码，`--samples N --temperature T` 可做 best-of-N 采样选择（首个可解析出工具调用的候选胜出）。
+  更大的底座请用 `--qlora` 并准备更大显存。
 
 ## 发布模型到 Hugging Face（可选）
 
