@@ -367,7 +367,8 @@ class WebHandler(BaseHTTPRequestHandler):
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(body)
+        if not getattr(self, "_head_only", False):
+            self.wfile.write(body)
 
     def _json(self, status: int, payload: dict) -> None:
         self._send_bytes(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -392,8 +393,16 @@ class WebHandler(BaseHTTPRequestHandler):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, HEAD, POST, DELETE, OPTIONS")
         self.end_headers()
+
+    def do_HEAD(self) -> None:
+        """Answer HEAD with the same status/headers as GET but no body (link checkers, probes)."""
+        self._head_only = True
+        try:
+            self.do_GET()
+        finally:
+            self._head_only = False
 
     def do_GET(self) -> None:
         path = self._path()

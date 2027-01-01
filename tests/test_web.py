@@ -92,6 +92,14 @@ class HttpTests(unittest.TestCase):
         self.assertGreaterEqual(len(cfg["prompts"]), 4)
         self.assertIn("streaming", cfg["features"])
 
+    def test_head_returns_headers_without_body(self):
+        for path in ("/", "/api/health", "/static/logo.svg"):
+            req = urllib.request.Request(self.base + path, method="HEAD")
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                self.assertEqual(resp.status, 200, path)
+                self.assertEqual(resp.read(), b"", path)
+                self.assertGreater(int(resp.headers.get("Content-Length", "0")), 0, path)
+
     def test_path_traversal_blocked(self):
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             self._get("/static/../server.py")
