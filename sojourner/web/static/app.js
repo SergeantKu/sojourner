@@ -16,6 +16,8 @@
     temperature: 0.7,
     max_tokens: 1024,
     top_p: 0.95,
+    web_search: false,
+    deep_think: false,
   };
 
   const state = {
@@ -310,6 +312,18 @@
       esc(toolCalls.map((c) => c.function?.name + ' ' + (c.function?.arguments || '')).join('\n'))}</pre></details>`;
   }
 
+  function thinkHtml(m) {
+    if (!m.reasoning) return '';
+    return `<details class="think-box" open><summary>◎ 已深度思考 · ${esc(m.reasoning.slice(0, 40))}…</summary><div class="think-body">${esc(m.reasoning)}</div></details>`;
+  }
+
+  function sourcesHtml(m) {
+    const s = m.sources;
+    if (!s?.results?.length) return '';
+    const items = s.results.map((r, i) => `<li><a href="${esc(r.url)}" target="_blank" rel="noopener">[${i + 1}] ${esc(r.title)}</a><span>${esc((r.snippet || '').slice(0, 110))}</span></li>`).join('');
+    return `<details class="sources-box" open><summary>⌕ 联网搜索 · ${s.results.length} 条来源${s.provider ? '（' + esc(s.provider) + '）' : ''}</summary><ol>${items}</ol></details>`;
+  }
+
   function renderMessage(m) {
     const row = document.createElement('div');
     row.className = 'msg ' + m.role;
@@ -318,7 +332,7 @@
       ? '<button data-act="edit">编辑</button><button data-act="copy">复制</button>'
       : '<button data-act="copy">复制</button><button data-act="regen">重新生成</button>';
     row.innerHTML = `${messageHeader(m.role)}<div class="msg-col">
-      <div class="bubble"><div class="md">${renderMd(m.content || '')}</div>${toolHtml(m.tool_calls)}</div>
+      <div class="bubble">${thinkHtml(m)}${sourcesHtml(m)}<div class="md">${renderMd(m.content || '')}</div>${toolHtml(m.tool_calls)}</div>
       <div class="msg-meta"><span>${esc(m.time || '')}</span>${m.took ? `<span>${m.took}s</span>` : ''}
         <span class="msg-actions">${actions}</span></div>
     </div>`;
@@ -398,6 +412,8 @@
         top_p: Number(state.settings.top_p),
       },
       stream: true,
+      web_search: !!state.settings.web_search,
+      deep_think: !!state.settings.deep_think,
     };
     const t0 = performance.now();
     let lastRender = 0;
@@ -428,8 +444,19 @@
           let chunk;
           try { chunk = JSON.parse(data); } catch { continue; }
           if (chunk.error) throw new Error(chunk.error.message);
+          if (chunk.sojourner_search) {
+            const s = chunk.sojourner_search;
+            assistantMsg.sources = s;
+            row.querySelector('.bubble .sources-box')?.remove();
+            row.querySelector('.bubble').insertAdjacentHTML('afterbegin', sourcesHtml(assistantMsg));
+            if (s.error) toast('联网搜索：' + s.error, true);
+            scrollBottom();
+          }
           const delta = chunk.choices?.[0]?.delta || {};
           if (delta.content) assistantMsg.content += delta.content;
+          if (delta.reasoning_content) {
+            assistantMsg.reasoning = (assistantMsg.reasoning || '') + delta.reasoning_content;
+          }
           if (delta.tool_calls) {
             assistantMsg.tool_calls = [...(assistantMsg.tool_calls || []), ...delta.tool_calls];
           }
@@ -438,6 +465,8 @@
             mdEl.innerHTML = renderMd(assistantMsg.content);
             const bubble = row.querySelector('.bubble');
             bubble.querySelector('.tool-box')?.remove();
+            bubble.querySelector('.think-box')?.remove();
+            if (assistantMsg.reasoning) bubble.insertAdjacentHTML('afterbegin', thinkHtml(assistantMsg));
             if (assistantMsg.tool_calls) bubble.insertAdjacentHTML('beforeend', toolHtml(assistantMsg.tool_calls));
             lastRender = now;
             scrollBottom();
@@ -446,8 +475,12 @@
       }
       mdEl.innerHTML = renderMd(assistantMsg.content || '（空回复）');
       mdEl.classList.remove('typing');
+      const bubble = row.querySelector('.bubble');
+      bubble.querySelector('.think-box')?.remove();
+      bubble.querySelector('.sources-box')?.remove();
+      bubble.insertAdjacentHTML('afterbegin', sourcesHtml(assistantMsg) + thinkHtml(assistantMsg));
       const calls = toolHtml(assistantMsg.tool_calls);
-      if (calls) row.querySelector('.bubble').insertAdjacentHTML('beforeend', calls);
+      if (calls) bubble.insertAdjacentHTML('beforeend', calls);
       const took = ((performance.now() - t0) / 1000).toFixed(1);
       assistantMsg.took = took;
       metaEl.insertAdjacentHTML('afterbegin', `<span>${took}s</span>`);
@@ -996,7 +1029,20 @@
   // -------------------------------------------------------------------------
   // Event wiring
   // -------------------------------------------------------------------------
+  function syncModeButtons() {
+    $('deepThinkBtn').classList.toggle('on', !!state.settings.deep_think);
+    $('webSearchBtn').classList.toggle('on', !!state.settings.web_search);
+  }
+
   function wire() {
+    $('deepThinkBtn').onclick = () => {
+      state.settings.deep_think = !state.settings.deep_think;
+      saveSettings(); syncModeButtons();
+    };
+    $('webSearchBtn').onclick = () => {
+      state.settings.web_search = !state.settings.web_search;
+      saveSettings(); syncModeButtons();
+    };
     $('newChatBtn').onclick = newChat;
     $('sendBtn').onclick = () => state.streaming ? stopStream() : send();
     $('sidebarToggle').onclick = () => $('app').classList.toggle('sidebar-off');
@@ -1110,6 +1156,7 @@
     try {
       state.settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('soj_settings') || '{}') };
     } catch { /* ignore corrupt settings */ }
+    syncModeButtons();
     updateBackendBadge();
     wire();
     try {

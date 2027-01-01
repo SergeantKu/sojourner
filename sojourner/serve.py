@@ -48,6 +48,9 @@ def make_completion(response: LLMResponse, model: str) -> dict:
         "role": "assistant",
         "content": (response.content or None) if has_calls else (response.content or ""),
     }
+    if getattr(response, "reasoning", ""):
+        # DeepSeek-style reasoning field, shown by clients as a thinking trace
+        message["reasoning_content"] = response.reasoning
     if has_calls:
         message["tool_calls"] = [{
             "id": call.id,
@@ -174,6 +177,10 @@ class SojournerHandler(BaseHTTPRequestHandler):
             self._error(500, f"model error: {exc}", "server_error")
             return
         completion = make_completion(response, str(payload.get("model") or self.model_name))
+        if not payload.get("deep_think"):
+            # Keep the default chat experience stable: native <think> chains are
+            # only exposed when the client explicitly asks for deep thinking.
+            completion["choices"][0]["message"].pop("reasoning_content", None)
         if payload.get("stream"):
             self._send_stream(completion)
             return
@@ -183,6 +190,7 @@ class SojournerHandler(BaseHTTPRequestHandler):
         """Emit an OpenAI-compatible SSE stream (stream=true)."""
         choice = (completion.get("choices") or [{}])[0]
         text = (choice.get("message") or {}).get("content") or ""
+        reasoning = (choice.get("message") or {}).get("reasoning_content") or ""
         base = {k: completion[k] for k in ("id", "created", "model") if k in completion}
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -194,6 +202,10 @@ class SojournerHandler(BaseHTTPRequestHandler):
             self.wfile.write(f"data: {json.dumps(obj, ensure_ascii=False)}\n\n".encode("utf-8"))
             self.wfile.flush()
 
+        for i in range(0, len(reasoning), 16):
+            emit({**base, "object": "chat.completion.chunk",
+                  "choices": [{"index": 0, "delta": {"reasoning_content": reasoning[i:i + 16]},
+                               "finish_reason": None}]})
         for i in range(0, len(text), 12):
             emit({**base, "object": "chat.completion.chunk",
                   "choices": [{"index": 0, "delta": {"content": text[i:i + 12]},

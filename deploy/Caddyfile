@@ -1,0 +1,29 @@
+# Caddy v2 config for https://sojourner-ai.com (route B: cloud server)
+# Copy to /etc/caddy/Caddyfile, then: sudo systemctl enable --now caddy
+# Caddy automatically obtains and renews the Let's Encrypt certificate.
+#
+# Start the app:  SOJOURNER_EVOLUTION=0 python -m sojourner.web.server
+# (public deployments keep evolution job execution disabled by default)
+{
+	email admin@sojourner-ai.com
+}
+
+sojourner-ai.com, www.sojourner-ai.com {
+	encode zstd gzip
+
+	# Caddy's reverse_proxy preserves the original Host; explicitly set it so
+	# Sojourner's same-origin check matches the browser Origin on custom domains.
+	reverse_proxy 127.0.0.1:8766 {
+		header_up Host {host}
+		header_up X-Forwarded-Host {host}
+		# SSE live logs and streaming chat need unbuffered responses
+		flush_interval -1
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+}

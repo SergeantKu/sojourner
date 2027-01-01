@@ -94,11 +94,31 @@ def render_transcript(messages: list[dict], add_generation_prompt: bool = False)
     return text
 
 
+def split_reasoning(text: str) -> tuple[str, str]:
+    """Split a DeepSeek-R1 style ``<think>…</think>`` chain from the answer."""
+    start = text.find("<think>")
+    if start == -1:
+        return "", text
+    end = text.find("</think>", start)
+    if end == -1:  # truncated generation: everything after is still thinking
+        return text[start + len("<think>"):].strip(), ""
+    reasoning = text[start + len("<think>"):end].strip()
+    return reasoning, (text[:start] + text[end + len("</think>"):]).strip()
+
+
+def parse_assistant_output(text: str) -> tuple[str, str, list[ToolCall]]:
+    """Return (reasoning, content, tool_calls)."""
+    reasoning, rest = split_reasoning(text)
+    content, calls = parse_assistant_text(rest)
+    return reasoning, content, calls
+
+
 def parse_assistant_text(text: str) -> tuple[str, list[ToolCall]]:
     """Split generated text into plain content and parsed tool calls."""
     text = text.split(EOS)[0]
     marker = text.find(TOOL_CALLS_BEGIN)
     head = text[:marker] if marker != -1 else text
+    # <think> chains are handled by split_reasoning / parse_assistant_output
     head = head.replace("<think>", "").replace("</think>", "")
     # strip chat-template role artifacts the model sometimes imitates
     # (e.g. "<｜Assistant｜>", "<｜en｜Sojourner｜<｜ja｜>")

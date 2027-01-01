@@ -1,0 +1,24 @@
+# Cloudflare Tunnel config for https://sojourner-ai.com
+# Copy to ~/.cloudflared/config.yml (Windows: %USERPROFILE%\.cloudflared\config.yml)
+# Replace <TUNNEL-UUID> with `cloudflared tunnel create sojourner` output and
+# point credentials-file at the generated <TUNNEL-UUID>.json.
+#
+# Start the app first:  python -m sojourner.cli launch --port 8765
+# Then:                 cloudflared tunnel run sojourner
+tunnel: <TUNNEL-UUID>
+credentials-file: /path/to/<TUNNEL-UUID>.json
+
+# Keep the public Host so Sojourner's same-origin check matches the browser Origin.
+ingress:
+  - hostname: sojourner-ai.com
+    service: http://127.0.0.1:8766
+    originRequest:
+      httpHostHeader: sojourner-ai.com
+      connectTimeout: 30s
+      noTLSVerify: false
+  - hostname: www.sojourner-ai.com
+    service: http://127.0.0.1:8766
+    originRequest:
+      httpHostHeader: www.sojourner-ai.com
+  # Required catch-all rule
+  - service: http_status:404

@@ -25,6 +25,7 @@ class LLMResponse:
     content: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
     usage: dict = field(default_factory=dict)
+    reasoning: str = ""
 
 
 class ChatModel:

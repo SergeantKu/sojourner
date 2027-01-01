@@ -96,5 +96,19 @@ class WebFrontendTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
 
+    def test_search_and_think_modes_are_wired(self):
+        html = (ROOT / "sojourner/web/static/index.html").read_text(encoding="utf-8")
+        self.assertIn('id="deepThinkBtn"', html)
+        self.assertIn('id="webSearchBtn"', html)
+        self.assertIn("web_search: !!state.settings.web_search", self.source)
+        self.assertIn("deep_think: !!state.settings.deep_think", self.source)
+        self.assertIn("chunk.sojourner_search", self.source)
+        self.assertIn("delta.reasoning_content", self.source)
+        self.assertIn("thinkHtml(", self.source)
+        self.assertIn("sourcesHtml(", self.source)
+        css = (ROOT / "sojourner/web/static/styles.css").read_text(encoding="utf-8")
+        self.assertIn(".mode-btn.on", css)
+        self.assertIn(".think-box", css)
+
 if __name__ == "__main__":
     unittest.main()

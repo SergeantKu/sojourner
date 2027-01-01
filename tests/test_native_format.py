@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT / "train"))
 
 from sojourner.native_format import (  # noqa: E402
     ASSISTANT, EOS, TOOL_CALLS_BEGIN, TOOL_CALLS_END, TOOL_CALL_BEGIN, TOOL_CALL_END,
-    TOOL_SEP, parse_assistant_text, render_segments, render_transcript,
+    TOOL_SEP, parse_assistant_output, parse_assistant_text, render_segments, render_transcript,
 )
 import train_lora  # noqa: E402
 
@@ -66,6 +66,18 @@ class NativeFormatTests(unittest.TestCase):
             "<\uff5catri>我是 Sojourner，本地 AI 助手。<\uff5catri>")
         self.assertEqual(content, "我是 Sojourner，本地 AI 助手。")
         self.assertEqual(calls, [])
+
+    def test_split_reasoning_and_output(self):
+        text = "<think>先分析要点\n再核对</think>最终答案" + TOOL_CALLS_BEGIN
+        reasoning, content, calls = parse_assistant_output(text)
+        self.assertIn("先分析要点", reasoning)
+        self.assertEqual(content, "最终答案")
+        self.assertEqual(calls, [])
+
+    def test_truncated_think_has_no_answer(self):
+        reasoning, content, calls = parse_assistant_output("<think>还在思考")
+        self.assertEqual(reasoning, "还在思考")
+        self.assertEqual(content, "")
 
     def test_parse_lenient_recovers_unterminated_call(self):
         # strict regex requires a closed block; the lenient fallback must

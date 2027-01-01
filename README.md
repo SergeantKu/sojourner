@@ -20,7 +20,7 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 
 | 项目状态 | |
 | --- | --- |
-| 离线单测 | 117 项，全部通过（无需 API / GPU） |
+| 离线单测 | 155 项，全部通过（无需 API / GPU） |
 | 作者 | Shaojun Gu |
 | 许可证 | MIT（代码、SFT 数据、适配器权重） |
 | 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，84 步 / 16.8 分钟 |
@@ -157,6 +157,13 @@ sojourner web --port 8766            # 或 python -m sojourner.web.server
 
 **功能**：多会话管理（新建/全文搜索/置顶/重命名/删除/批量导出/清空）、Markdown 与代码块一键复制、SSE 流式输出与停止生成、重新生成/编辑消息、工具调用折叠展示、提示词库与 `/` 斜杠指令、文本/代码文件附加上下文、Markdown/JSON 导入导出、深浅主题、快捷键（⌘K 搜索 / Alt+N 新对话 / Esc 停止）、PWA manifest、移动端适配。
 
+**全网搜索 + 深度思考（类 DeepSeek）**：输入框下方两个开关可叠加使用。
+「⌕ 联网搜索」由服务端纯标准库直连免密钥公开搜索源（Bing RSS → DuckDuckGo HTML → Wikipedia 兜底链），
+把结果作为带 `[1]` 编号的可引用资料注入上下文，前端展示来源列表；不调用任何付费 AI 平台、不消耗平台 token。
+「◎ 深度思考」对本地 R1 蒸馏模型暴露原生 `<think>` 思维链（以 OpenAI 兼容 `reasoning_content` 增量透传），
+前端以可折叠「已深度思考」面板实时展示；演示后端则给出明确标注的确定性分析步骤，绝不伪造思维链。
+端点：`GET|POST /api/search`、`POST /api/chat`（`web_search` / `deep_think` 参数）。
+
 **隐私与安全**：前端零外部请求（无 CDN、无统计脚本），HTTP 响应带 CSP / `nosniff` / `no-referrer` / `X-Frame-Options`；同源策略拒绝跨源读取或篡改本地会话与自进化任务（不发送 CORS 通配符，校验 `Origin` / `Sec-Fetch-Site`），兼容 curl 等非浏览器客户端；后端校验 Content-Length、拒绝非标准 JSON 常量、校验会话 ID、消息结构与生成参数，静态资源使用 `is_relative_to` 防止路径穿越；`/api/health` 实时报告本地模型在线状态，状态灯只反映实际生效后端。
 
 **自进化面板**（侧栏「⟳ 自进化」）：把 `sojourner evolve` 引擎直接接入网页——查看轮次/通过率/已验证轨迹/晋升决策与历史，执行「干跑校验」「测量基线」「运行一轮」与「∞ 无限进化」（连续循环、按历史通过率定向生成、停滞自动停止、优雅 STOP），并通过 SSE 实时查看日志、随时停止；可配置每轮合成数、评测样本数、评测/训练步数上限、停滞轮数与训练设备，参数保存在浏览器并受服务端边界钳制。任务复用同一 CLI 与晋升门，全程本地、不调用外部模型或平台 token。此外面板支持「⬆ 导入 SFT」：上传 `.jsonl`/`.json` 对话轨迹文件（≤500 条/次），服务端逐条校验结构（合法 role、至少一条 assistant 消息）、用与合成引擎相同的哈希去重后并入 `data/auto_sft.jsonl`——人工验证的数据与合成数据走同一条训练闭环。端点：`GET /api/evolution`、`POST /api/evolution`、`POST /api/evolution/sft-import`、`GET /api/evolution/jobs/<id>`、`POST /api/evolution/jobs/<id>/cancel`、`GET /api/evolution/stream?job=<id>`。
@@ -223,7 +230,12 @@ python scripts/build_site.py --no-data                 # 无状态构建
 - `custom`：任意 OpenAI 兼容接口（API Key 仅存浏览器 localStorage，不写入服务器）；
 - `demo`：无需模型，用于预览完整交互。
 
-**域名绑定**：把 `sojourner-ai.com`（以及可选的 `www`）的 DNS 解析指向部署服务的公网 IP 或 CNAME 到托管平台分配的域名，再在托管平台添加该自定义域名并开启 HTTPS。本仓库不代管域名注册与 DNS 记录。
+**正式域名上线**：`sojourner-ai.com` 已注册（DNSPod，NS `ALBERTA/CONDOR.DNSPOD.NET`），
+代码侧品牌域名已全量对齐。完整上线步骤见 **`docs/CUSTOM_DOMAIN.md`**：两条托管路线
+（A：Cloudflare Tunnel 零月租免备案指向本机完整平台；B：云服务器 + `deploy/Caddyfile`），
+含 DNSPod 精确记录表、`deploy/cloudflared-config.yml`、ICP 备案提醒与上线清单；
+`python scripts/check_domain.py` 随时只读自检「缺什么、下一步做什么」。反代场景服务端支持
+`X-Forwarded-Host`（仅在看到回环 Host 时信任，防伪造），同源/CSP 安全约束不降级。
 
 ## 本地模型服务（零 token、无限使用）
 

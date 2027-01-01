@@ -23,7 +23,8 @@ Endpoints:
     POST /api/conversations      upsert a conversation
     DELETE /api/conversations    clear all conversations
     DELETE /api/conversations/<id>
-    POST /api/chat               chat completion (JSON or SSE stream)
+    POST /api/chat               chat completion (JSON or SSE stream, web_search/deep_think)
+    GET|POST /api/search         key-free web search (Bing RSS / DuckDuckGo / Wikipedia)
     GET  /api/evolution          self-evolution state, history and capabilities
     POST /api/evolution          start a self-evolution job (dry-run | baseline | full)
     GET  /api/evolution/jobs/<id>
@@ -62,7 +63,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import data_lab, downloads
+from . import data_lab, downloads, web_search
 from .evolution_jobs import EvolutionManager
 
 HERE = Path(__file__).resolve().parent
@@ -427,6 +428,26 @@ def resolve_backend(payload: dict) -> tuple[str, str, str, str]:
     return "demo", "", "", model
 
 
+def _reasoning_chunks(text: str):
+    """Emit reasoning text as OpenAI-compatible reasoning_content deltas."""
+    for i in range(0, len(text), 16):
+        yield {"choices": [{"delta": {"reasoning_content": text[i:i + 16]}}]}
+
+
+def _demo_reasoning(messages: list[dict]) -> str:
+    """Visible, deterministic analysis steps for the offline demo backend."""
+    last = ""
+    for msg in reversed(messages):
+        if msg.get("role") == "user":
+            last = str(msg.get("content") or "")
+            break
+    topic = last.split("\n")[0][:60] or "你的问题"
+    return ("（本地演示推理 · 无外部模型）\n"
+            f"1. 拆解问题：{topic}\n"
+            "2. 检索本地知识：这是一个完全离线的演示后端，不联网、不消耗任何平台 token。\n"
+            "3. 组织答案：给出可直接使用的说明，并提示如何切换到本地真实模型。")
+
+
 def iter_chat_chunks(payload: dict, resolved=None):
     """Yield SSE delta dicts (or a final error dict) for a chat request."""
     backend, base_url, api_key, model = resolved or resolve_backend(payload)
@@ -437,8 +458,36 @@ def iter_chat_chunks(payload: dict, resolved=None):
         return
     settings = sanitize_settings(payload.get("settings") or {})
     stream = bool(payload.get("stream", True))
+    deep_think = bool(payload.get("deep_think"))
+    use_web_search = bool(payload.get("web_search"))
+
+    # 全网搜索: fetch citable, key-free sources and inject them into the prompt
+    if use_web_search:
+        query = ""
+        for msg in reversed(messages):
+            if msg.get("role") == "user":
+                query = str(msg.get("content") or "")[:web_search.MAX_QUERY]
+                break
+        result = web_search.search(query)
+        yield {"choices": [{"delta": {}}],
+               "sojourner_search": {"query": result["query"], "provider": result["provider"],
+                                    "results": result["results"], "error": result["error"]}}
+        context = web_search.format_context(result)
+        if context:
+            for i in range(len(messages) - 1, -1, -1):
+                if messages[i].get("role") == "user":
+                    messages[i] = {**messages[i],
+                                   "content": (str(messages[i].get("content") or "") + "\n\n"
+                                               + context + "\n\n请结合上述资料回答，用 [1]、[2] 标注引用来源。")}
+                    break
 
     if backend == "demo":
+        if deep_think:
+            # Transparent, deterministic analysis steps for the offline demo:
+            # no paid API, no fake chain-of-thought from a real reasoning model.
+            for chunk in _reasoning_chunks(_demo_reasoning(messages)):
+                chunk["sojourner_backend"] = backend
+                yield chunk
         text = demo_reply(messages)
         for i in range(0, len(text), 12):
             yield {"choices": [{"delta": {"content": text[i:i + 12]}}]}
@@ -468,6 +517,10 @@ def iter_chat_chunks(payload: dict, resolved=None):
         upstream["top_p"] = settings["top_p"]
     if settings.get("tools"):
         upstream["tools"] = settings["tools"]
+    # The R1-distill checkpoint emits a native <think> chain; expose it as
+    # reasoning_content only when the user asked for deep thinking.
+    if backend == "local":
+        upstream["deep_think"] = deep_think
 
     try:
         with _upstream_call(base_url, api_key, upstream) as resp:
@@ -499,11 +552,16 @@ def iter_chat_chunks(payload: dict, resolved=None):
 
     try:
         obj = json.loads(raw)
-        text = obj["choices"][0]["message"].get("content") or ""
-        tool_calls = obj["choices"][0]["message"].get("tool_calls")
+        message = obj["choices"][0]["message"]
+        text = message.get("content") or ""
+        reasoning = message.get("reasoning_content") or ""
+        tool_calls = message.get("tool_calls")
     except Exception:
         yield {"error": {"message": "上游返回了非 OpenAI 格式响应"}}
         return
+    for chunk in _reasoning_chunks(reasoning):
+        chunk["sojourner_backend"] = backend
+        yield chunk
     if not text and tool_calls:
         names = ", ".join(((tc.get("function") or {}).get("name") or "?") for tc in tool_calls)
         text = (f"（模型发起了工具调用：{names}。普通聊天建议直接提问；"
@@ -556,6 +614,13 @@ class WebHandler(BaseHTTPRequestHandler):
         if origin:
             parsed = urllib.parse.urlparse(origin)
             host = self.headers.get("Host", "")
+            # A reverse proxy (Caddy / Cloudflare Tunnel / nginx) may rewrite
+            # Host to the loopback upstream; browsers still send the public
+            # origin. Trust X-Forwarded-Host only in that loopback case so a
+            # direct attacker cannot forge it.
+            forwarded = self.headers.get("X-Forwarded-Host", "").split(",")[0].strip()
+            if forwarded and host.split(":")[0].lower() in ("127.0.0.1", "localhost", "::1"):
+                host = forwarded
             if not host or parsed.scheme not in ("http", "https"):
                 return False
             if parsed.netloc.lower() != host.lower():
@@ -632,6 +697,9 @@ class WebHandler(BaseHTTPRequestHandler):
             self._json(200, {"status": "ok", "domain": DOMAIN, "backend": DEFAULT_BACKEND,
                              "local_available": _local_available(DEFAULT_LOCAL_URL, timeout=0.6),
                              "local_url": DEFAULT_LOCAL_URL})
+        elif path == "/api/search":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("q", [""])[0]
+            self._json(200, web_search.search(query))
         elif path == "/api/config":
             self._json(200, {
                 "name": "Sojourner AI",
@@ -645,7 +713,8 @@ class WebHandler(BaseHTTPRequestHandler):
                 "starters": STARTERS,
                 "features": ["streaming", "conversations", "markdown", "tools", "attachments",
                              "export", "themes", "shortcuts", "local-first", "data-lab",
-                             "cleaning", "analytics", "python-sandbox"],
+                             "cleaning", "analytics", "python-sandbox", "web-search",
+                             "deep-thinking"],
             })
         elif path == "/api/conversations":
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("q", [""])[0]
@@ -946,7 +1015,10 @@ class WebHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             self._err(400, str(exc))
             return
-        if path == "/api/conversations":
+        if path == "/api/search":
+            self._json(200, web_search.search(str(payload.get("q") or ""),
+                                              limit=int(payload.get("limit") or 5)))
+        elif path == "/api/conversations":
             try:
                 self._json(200, {"conversation": self.store.save(payload)})
             except ValueError as exc:

@@ -291,6 +291,28 @@ class HttpTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_proxy_forwarded_host_allows_custom_domain(self):
+        # Caddy/cloudflared may rewrite Host to the loopback upstream; the
+        # browser Origin stays https://sojourner-ai.com.
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request("GET", "/api/conversations", headers={
+                "Host": f"127.0.0.1:{self.port}",
+                "X-Forwarded-Host": "sojourner-ai.com",
+                "Origin": "https://sojourner-ai.com",
+                "Sec-Fetch-Site": "same-origin"})
+            resp = conn.getresponse(); resp.read()
+            self.assertEqual(resp.status, 200)
+        finally:
+            conn.close()
+        # Forged forwarded host from a public bind is not trusted
+        status = self._cross_origin_status("GET", "/api/conversations", {
+            "Host": "sojourner-ai.com",
+            "X-Forwarded-Host": "evil.example",
+            "Origin": "https://evil.example"})
+        if status is not None:
+            self.assertEqual(status, 403)
+
     def test_cross_origin_requests_forbidden(self):
         host = f"127.0.0.1:{self.port}"
         for method, path in (("GET", "/api/conversations"), ("POST", "/api/chat"),
@@ -669,6 +691,107 @@ class CompanionWebTests(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
 
+
+
+class ChatModesTests(unittest.TestCase):
+    """全网搜索 + 深度思考 chat pipeline, fully offline."""
+
+    def setUp(self):
+        from unittest import mock
+        self.mock = mock
+
+    class FakeResp(io.BytesIO):
+        headers = {"Content-Type": "application/json"}
+
+    def test_web_search_injects_citable_context(self):
+        result = {"query": "sojourner", "provider": "bing", "error": None,
+                  "results": [{"title": "Sojourner", "url": "https://a.example",
+                               "snippet": "local AI"}]}
+        captured = {}
+
+        def fake_search(query, limit=5):
+            captured["query"] = query
+            return result
+
+        def fake_upstream(base_url, api_key, payload):
+            captured["payload"] = payload
+            return self.FakeResp(json.dumps({
+                "choices": [{"message": {"content": "答案 [1]"}}]}).encode())
+
+        with self.mock.patch.object(server.web_search, "search", fake_search), \
+             self.mock.patch.object(server, "_upstream_call", fake_upstream):
+            chunks = list(server.iter_chat_chunks(
+                {"messages": [{"role": "user", "content": "sojourner 是什么"}],
+                 "backend": "demo", "web_search": True}))
+        self.assertEqual(captured["query"], "sojourner 是什么")
+        self.assertEqual(chunks[0]["sojourner_search"]["provider"], "bing")
+        self.assertTrue(any((c.get("choices") or [{}])[0].get("delta", {}).get("content")
+                            for c in chunks))
+        # demo backend short-circuits before upstream; run a custom one to assert injection
+        with self.mock.patch.object(server.web_search, "search", fake_search), \
+             self.mock.patch.object(server, "_upstream_call", fake_upstream):
+            list(server.iter_chat_chunks(
+                {"messages": [{"role": "user", "content": "sojourner 是什么"}],
+                 "backend": "custom", "api_base": "http://127.0.0.1:9/v1",
+                 "web_search": True}))
+        text = captured["payload"]["messages"][-1]["content"]
+        self.assertIn("[1] Sojourner", text)
+        self.assertIn("https://a.example", text)
+
+    def test_deep_think_demo_emits_reasoning_deltas(self):
+        chunks = list(server.iter_chat_chunks(
+            {"messages": [{"role": "user", "content": "你好"}],
+             "backend": "demo", "deep_think": True}))
+        reasoning = "".join((c.get("choices") or [{}])[0].get("delta", {}).get("reasoning_content", "")
+                            for c in chunks)
+        self.assertIn("本地演示推理", reasoning)
+        self.assertTrue(any((c.get("choices") or [{}])[0].get("delta", {}).get("content")
+                            for c in chunks))
+
+    def test_reasoning_content_from_upstream_is_forwarded(self):
+        def fake_upstream(base_url, api_key, payload):
+            return ChatModesTests.FakeResp(json.dumps({"choices": [{"message": {
+                "content": "答案", "reasoning_content": "先思考再回答"}}]}).encode())
+        with self.mock.patch.object(server, "_upstream_call", fake_upstream):
+            chunks = list(server.iter_chat_chunks(
+                {"messages": [{"role": "user", "content": "hi"}],
+                 "backend": "custom", "api_base": "http://127.0.0.1:9/v1"}))
+        reasoning = "".join((c.get("choices") or [{}])[0].get("delta", {}).get("reasoning_content", "")
+                            for c in chunks)
+        self.assertIn("先思考", reasoning)
+
+    def test_local_backend_asks_for_deep_think(self):
+        captured = {}
+        def fake_upstream(base_url, api_key, payload):
+            captured["payload"] = payload
+            return ChatModesTests.FakeResp(json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode())
+        with self.mock.patch.object(server, "_upstream_call", fake_upstream):
+            list(server.iter_chat_chunks(
+                {"messages": [{"role": "user", "content": "hi"}],
+                 "backend": "local", "deep_think": True}))
+        self.assertTrue(captured["payload"]["deep_think"])
+
+    def test_search_api_endpoints(self):
+        from unittest import mock
+        fake = {"query": "q", "provider": "bing", "results": [], "error": None}
+        with tempfile.TemporaryDirectory() as tmp:
+            httpd = server.build_server(host="127.0.0.1", port=0,
+                                        store=server.ConversationStore(Path(tmp) / "c.json"),
+                                        downloads_root=Path(tmp), downloads_cache=Path(tmp))
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{httpd.server_address[1]}"
+            try:
+                with mock.patch.object(server.web_search, "search", return_value=fake):
+                    with urllib.request.urlopen(base + "/api/search?q=hello", timeout=10) as r:
+                        self.assertEqual(json.load(r)["provider"], "bing")
+                    req = urllib.request.Request(
+                        base + "/api/search", data=json.dumps({"q": "hello", "limit": 3}).encode(),
+                        headers={"Content-Type": "application/json"}, method="POST")
+                    with urllib.request.urlopen(req, timeout=10) as r:
+                        self.assertEqual(json.load(r)["query"], "q")
+            finally:
+                httpd.shutdown(); httpd.server_close(); thread.join(timeout=3)
 
 if __name__ == "__main__":
     unittest.main()
