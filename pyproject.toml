@@ -10,7 +10,7 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
-authors = [{ name = "Sojourner contributors" }]
+authors = [{ name = "Shaojun Gu" }]
 keywords = ["agent", "llm", "deepseek", "lora", "sft", "local-ai", "tool-use"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -37,10 +37,6 @@ train = [
 
 [project.scripts]
 sojourner = "sojourner.cli:main"
-
-[project.urls]
-Homepage = "https://github.com/your-name/sojourner"
-Source = "https://github.com/your-name/sojourner"
 
 [tool.setuptools]
 packages = ["sojourner"]

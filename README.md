@@ -1,4 +1,15 @@
-# Sojourner
+<p align="center">
+  <img src="assets/sojourner-logo.svg" alt="Sojourner AI" width="128" height="128">
+</p>
+
+<h1 align="center">Sojourner AI</h1>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
+  <img src="https://img.shields.io/badge/python-3.10%2B-blue.svg" alt="Python 3.10+">
+  <img src="https://img.shields.io/badge/dependencies-stdlib%20core-green.svg" alt="stdlib core">
+  <img src="https://img.shields.io/badge/author-Shaojun%20Gu-purple.svg" alt="Author: Shaojun Gu">
+</p>
 
 A from-scratch local coding agent (stdlib-only Python) plus a compliant LoRA/QLoRA SFT pipeline for
 DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enough to share.
@@ -9,7 +20,8 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 
 | 项目状态 | |
 | --- | --- |
-| 离线单测 | 58 项，全部通过（无需 API / GPU） |
+| 离线单测 | 60 项，全部通过（无需 API / GPU） |
+| 作者 | Shaojun Gu |
 | 许可证 | MIT（代码、SFT 数据、适配器权重） |
 | 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，84 步 / 16.8 分钟 |
 | 模型卡 | [MODEL_CARD.md](MODEL_CARD.md) |
@@ -97,12 +109,17 @@ sojourner/
 │   ├── train_lora.py     # LoRA / QLoRA SFT 训练脚本（支持 --merge / --val-ratio / --assistant-only / 早停）
 │   └── eval_agent.py     # 种子任务端到端评测（产物/命令检查，支持 --local-model）
 │   └── self_play.py      # 本地模型做题 + 自动校验筛选（只保留通过轨迹的自博弈数据管线）
+├── assets/
+│   ├── sojourner-logo.svg  # 品牌标识矢量源（渐变圆角 + S 轨迹与星芒）
+│   └── sojourner-logo.png  # 512x512 透明 PNG
 ├── desktop/
-│   ├── make_icon.py      # 纯标准库生成 sojourner.ico（渐变圆角 + 块状 S）
-│   ├── sojourner.ico     # 桌面快捷方式图标
+│   ├── make_icon.py      # 纯标准库生成 ICO / PNG / SVG（SDF 抗锯齿）
+│   ├── sojourner.ico     # 桌面快捷方式图标（6 种尺寸）
 │   └── make_shortcut.py  # 纯标准库生成 Windows .lnk（MS-SHLLINK，无需 COM）
+├── scripts/
+│   └── publish_github.py # 一键创建公开 GitHub 仓库并推送（需自己的 token）
 ├── evolution/           # 自进化状态、逐轮历史与产物（git 忽略）
-├── tests/                # 58 项离线单测（脚本化假模型，无需 API / GPU）
+├── tests/                # 60 项离线单测（脚本化假模型，无需 API / GPU）
 ├── MODEL_CARD.md         # Sojourner-1.5B 模型卡
 ├── CONTRIBUTING.md       # 贡献指南
 ├── pyproject.toml        # 可安装包定义（core 零依赖，train 为可选依赖组）
@@ -358,7 +375,7 @@ huggingface-cli upload <your-org>/sojourner-1.5b checkpoints/sojourner-lora ./ad
 
 ## 许可证与致谢
 
-- 本仓库代码、SFT 数据与适配器权重：MIT，见 [LICENSE](LICENSE)。
+- 本仓库代码、SFT 数据与适配器权重：MIT，见 [LICENSE](LICENSE)，作者 / 版权人：Shaojun Gu。
 - 底座模型：[DeepSeek-R1-Distill-Qwen-1.5B](https://huggingface.co/deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B)
   （DeepSeek-R1 以 MIT 许可发布；其底层 Qwen2.5 架构为 Apache-2.0）。再分发衍生模型时请保留相应声明。
 - 训练依赖 [🤗 Transformers](https://github.com/huggingface/transformers)、[PEFT](https://github.com/huggingface/peft)、

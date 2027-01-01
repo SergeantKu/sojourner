@@ -18,13 +18,32 @@ import make_shortcut  # noqa: E402
 
 class IconTests(unittest.TestCase):
     def test_ico_container(self):
-        data = make_icon.build_ico()
+        data = (ROOT / "desktop" / "sojourner.ico").read_bytes()
         reserved, kind, count = struct.unpack_from("<HHH", data, 0)
-        self.assertEqual((reserved, kind, count), (0, 1, 2))
-        entry = struct.unpack_from("<BBBBHHII", data, 6)
-        self.assertEqual((entry[0], entry[1], entry[5]), (64, 64, 32))
-        self.assertEqual(data[entry[7]:entry[7] + 8], b"\x89PNG\r\n\x1a\n")
-        self.assertTrue((ROOT / "desktop" / "sojourner.ico").is_file())
+        self.assertEqual((reserved, kind, count), (0, 1, 6))
+        sizes = []
+        for i in range(count):
+            entry = struct.unpack_from("<BBBBHHII", data, 6 + 16 * i)
+            sizes.append(entry[0])
+            self.assertEqual(entry[5], 32)
+            self.assertEqual(data[entry[7]:entry[7] + 8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(sizes, [0, 128, 64, 48, 32, 16])  # 0 encodes 256 in ICO
+        self.assertEqual(len(data), sum(struct.unpack_from("<BBBBHHII", data, 6 + 16 * i)[6]
+                                        for i in range(count)) + 6 + 16 * count)
+
+    def test_brand_assets(self):
+        png = (ROOT / "assets" / "sojourner-logo.png").read_bytes()
+        self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+        svg = (ROOT / "assets" / "sojourner-logo.svg").read_text(encoding="utf-8")
+        self.assertIn("<svg", svg)
+        self.assertIn("Sojourner AI", svg)
+        self.assertIn("linearGradient", svg)
+
+    def test_build_ico_with_synthetic_pngs(self):
+        fake = b"\x89PNG\r\n\x1a\n" + b"x" * 20
+        blob = make_icon.build_ico({"16": fake}, sizes=(16,))
+        self.assertEqual(blob[:6], struct.pack("<HHH", 0, 1, 1))
+        self.assertEqual(blob[6 + 16:], fake)
 
 
 class ShortcutTests(unittest.TestCase):
