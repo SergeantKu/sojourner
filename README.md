@@ -175,6 +175,18 @@ sojourner web --port 8766            # 或 python -m sojourner.web.server
 | **手机 / 平板（Android/Termux、iOS、移动浏览器）** | 两种方式：① 本机浏览器打开 `127.0.0.1:8766` 用面板控制干跑/统计（Termux 可跑 CPU 训练）；② 与电脑同一 Wi-Fi 时，直接访问 `http://<电脑IP>:8766` 远程启动/停止/查看进化与实时日志——训练在电脑执行，手机只是控制台 |
 | **数据联动** | 「▦ 数据工作台」清洗出的数据集可导出后进入 SFT 池，配合自进化形成「数据 → 训练 → 晋升」闭环 |
 
+### 在线公网部署（一键构建精简站点）
+
+完整检出包含数 GB 模型权重与训练产物，不能直接上传托管沙箱。`scripts/build_site.py` 一键构建只含网页平台的精简目录（约 1.3MB，纯标准库零依赖）：
+
+```bash
+python scripts/build_site.py --out ../sojourner-site   # 含 SFT 池与进化状态
+python scripts/build_site.py --no-data                 # 无状态构建
+# 部署：language=python, startCmd="python -m sojourner.web.server"（自动监听 $PORT 并绑定 0.0.0.0）
+```
+
+公网部署的安全默认：自进化训练执行与数据工作台代码运行保持禁用（沙箱无 GPU 且面向任意访客），浏览、演示对话、下载与数据上传可用；训练请在自己的电脑上跑。
+
 ## 本地数据工作台（清洗 · 处理 · 分析）
 
 侧栏「▦ 数据工作台」或顶栏 `▦` 打开；也可从首页「上传数据并分析」直接进入。所有文件与结果仅保存在本机 `sojourner/web/data/datasets/`，零外部请求、零平台 token。
