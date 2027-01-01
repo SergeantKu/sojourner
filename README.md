@@ -20,7 +20,7 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 
 | 项目状态 | |
 | --- | --- |
-| 离线单测 | 95 项，全部通过（无需 API / GPU） |
+| 离线单测 | 108 项，全部通过（无需 API / GPU） |
 | 作者 | Shaojun Gu |
 | 许可证 | MIT（代码、SFT 数据、适配器权重） |
 | 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，84 步 / 16.8 分钟 |
@@ -35,6 +35,7 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 - **真实的 SFT 流水线**：运行轨迹 → `{"messages": [...]}` 数据集 → LoRA/QLoRA 训练 → 合并权重。
 - **DeepSeek 原生工具协议**：`native_format.py` 统一训练渲染与本地推理解析，绕开原版聊天模板的缺陷。
 - **免费开源下载与跨设备本地部署**：网页端「⬇ 下载 / 部署」提供完整源码包、Windows/macOS/Linux/Android(Termux)/iOS 一键启动脚本、MIT 底座下载器与本地模型权重流式打包；手机/平板同一 Wi-Fi 访问或 PWA 安装即可无限使用。
+- **本地数据工作台**：上传 CSV / TSV / Excel(.xlsx) / JSON / JSONL / Python 代码或直接粘贴内容，做清洗流水线、描述统计、分组聚合、相关性、质量洞察与 SVG 图表，并可运行受限 Python 分析脚本；纯标准库解析 Excel，不依赖 openpyxl 或任何外部服务。
 - **小而透明**：没有魔法依赖，README 里的每个命令都在本仓库实测过。
 
 ## 边界声明（请先读）
@@ -101,10 +102,11 @@ sojourner/
 │   ├── ui.py             #   自包含本地聊天页（无 CDN、无外部请求）
 │   ├── cli.py            #   命令行入口：run / export / serve / launch / web / evolve
 │   └── web/              #   网页版后端与静态资源（stdlib，sojournerai.com）
-│       ├── server.py     #   单端口 HTTP 服务：静态资源 / 会话 / SSE / 流式下载
+│       ├── server.py     #   单端口 HTTP 服务：静态资源 / 会话 / SSE / 流式下载 / 数据 API
 │       ├── downloads.py  #   免费开源包与跨平台脚本生成、模型权重流式 ZIP
 │       ├── evolution_jobs.py # 网页自进化任务执行器（复用 CLI 与晋升门）
-│       └── static/       #   index.html / styles.css / app.js / logo.svg / manifest
+│       ├── data_lab.py   #   纯标准库数据引擎：CSV/XLSX/JSON 解析、清洗、统计、受限 Python
+│       └── static/       #   index.html / styles.css / app.js / data_lab.js / logo.svg / manifest
 ├── data/
 │   ├── seed_tasks.jsonl  #   8 个自拟沙箱任务，用于采集轨迹和评测
 │   ├── make_seed_sft.py  #   生成手写 SFT 数据（自产，无外部语料）
@@ -125,7 +127,7 @@ sojourner/
 ├── scripts/
 │   └── publish_github.py # 一键创建公开 GitHub 仓库并推送（需自己的 token）
 ├── evolution/           # 自进化状态、逐轮历史与产物（git 忽略）
-├── tests/                # 95 项离线单测（脚本化假模型，无需 API / GPU）
+├── tests/                # 108 项离线单测（脚本化假模型，无需 API / GPU）
 ├── MODEL_CARD.md         # Sojourner-1.5B 模型卡
 ├── CONTRIBUTING.md       # 贡献指南
 ├── pyproject.toml        # 可安装包定义（core 零依赖，train 为可选依赖组）
@@ -160,6 +162,17 @@ sojourner web --port 8766            # 或 python -m sojourner.web.server
 **自进化面板**（侧栏「⟳ 自进化」）：把 `sojourner evolve` 引擎直接接入网页——查看轮次/通过率/已验证轨迹/晋升决策与历史，执行「干跑校验」「测量基线」「运行一轮」，并通过 SSE 实时查看日志、随时停止；可配置每轮合成数、评测样本数、评测/训练步数上限与训练设备，参数保存在浏览器并受服务端边界钳制。任务复用同一 CLI 与晋升门，全程本地、不调用外部模型或平台 token。端点：`GET /api/evolution`、`POST /api/evolution`、`GET /api/evolution/jobs/<id>`、`POST /api/evolution/jobs/<id>/cancel`、`GET /api/evolution/stream?job=<id>`。
 
 安全默认：回环地址（`127.0.0.1`）默认允许执行；公开部署（`HOST=0.0.0.0`）默认禁用训练执行，需显式设置 `SOJOURNER_EVOLUTION=1` 才开启。完整轮次需要本机 GPU 与 3.4GB 合并权重（GTX 1060 实测约 8 分钟），无 GPU 环境建议使用干跑校验。
+
+## 本地数据工作台（清洗 · 处理 · 分析）
+
+侧栏「▦ 数据工作台」或顶栏 `▦` 打开；也可从首页「上传数据并分析」直接进入。所有文件与结果仅保存在本机 `sojourner/web/data/datasets/`，零外部请求、零平台 token。
+
+- **导入**：拖拽或选择文件（单文件 ≤ 10MB，最多 20000 行 × 100 列），支持 CSV / TSV / TXT / JSON / JSONL / **Excel `.xlsx`/`.xlsm`（纯标准库 zipfile+XML 解析，多工作表可切换）** / Python 与常见代码文件；也可直接粘贴 CSV/JSON/代码。自动识别 UTF-8 / UTF-8 BOM / GB18030 / Latin-1 编码。
+- **清洗与处理**：一键标准清洗（去首尾空白 → 删全空行 → 去重 → 数值列中位数填充），或自由组合 14 种算子（缺失删除/填充、按列去重、条件筛选、排序、类型转换、Min-Max / Z-Score 归一化、IQR 异常值缩尾、列选择/删除/重命名、抽样）。每次操作生成新的派生数据集，原始上传文件不被覆盖，可导出 CSV（带 BOM，Excel 友好）或 JSON。
+- **分析与可视化**：类型推断、缺失率、重复行、唯一值、分位数/均值/标准差/异常值、Pearson 相关性、按列分组聚合、分布直方图与类别频次图（无外部图表库，纯 SVG）、数据质量提示与中文自动洞察；可一键把分析摘要发送到对话输入框。
+- **Python 代码运行**：上传 `.py` 或编辑模板，预置 `df`（自动推断数值列）、`rows`、`columns`、`pd`/`np`/`math`/`statistics`/`re`/`csv`/`json`；把结果赋给 `result` 即可显示为表格并下载 CSV。安全边界为 AST 白名单 + 受限内置函数 + `-I` 隔离子进程 + 超时（默认 10 秒）+ 私有临时目录；**这是本地可信环境的便利沙箱，并非多租户级安全隔离**。公开部署默认禁用代码执行，需 `SOJOURNER_DATA_CODE=1` 开启（设为 `0` 可在任意环境关闭）。
+
+主要端点：`GET /api/data/capabilities`、`POST /api/data/upload`（原始二进制 + `X-Filename`）、`POST /api/data/paste`、`GET/DELETE /api/data/datasets`、`GET /api/data/datasets/<id>`、`POST /api/data/datasets/<id>/sheet`、`POST /api/data/datasets/<id>/transform`、`GET|POST /api/data/datasets/<id>/analyze`、`GET /api/data/datasets/<id>/export?format=csv|json`、`POST /api/data/run`。
 
 ## 免费下载与跨设备本地部署（电脑 / 平板 / 手机）
 

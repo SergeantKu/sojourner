@@ -68,6 +68,26 @@ class WebFrontendTests(unittest.TestCase):
         self.assertIn('panel === \'downloads\'', self.source)
         self.assertIn("api('/api/downloads')", self.source)
 
+    def test_data_lab_is_wired_and_self_contained(self):
+        html = (ROOT / "sojourner/web/static/index.html").read_text(encoding="utf-8")
+        lab = (ROOT / "sojourner/web/static/data_lab.js").read_text(encoding="utf-8")
+        self.assertIn('data-panel="data"', html)
+        self.assertIn('src="/static/data_lab.js"', html)
+        self.assertIn('id="dataLab"', html)
+        self.assertIn("panel === 'data'", self.source)
+        self.assertIn("/api/data/upload", lab)
+        self.assertIn("/api/data/run", lab)
+        self.assertNotIn("http://", lab)
+        self.assertNotIn("https://", lab)
+
+    def test_data_lab_js_syntax_if_node_available(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        proc = subprocess.run([node, "--check", str(ROOT / "sojourner/web/static/data_lab.js")],
+                              capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

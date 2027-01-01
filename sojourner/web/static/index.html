@@ -41,6 +41,7 @@
     <div class="conv-list" id="convList"></div>
 
     <div class="sidebar-foot">
+      <button class="nav-item" data-panel="data"><span class="ico">▦</span> 数据工作台</button>
       <button class="nav-item" data-panel="prompts"><span class="ico">✦</span> 提示词库</button>
       <button class="nav-item" data-panel="downloads"><span class="ico">⬇</span> 下载 / 部署</button>
       <button class="nav-item" data-panel="evolution"><span class="ico">⟳</span> 自进化</button>
@@ -56,6 +57,7 @@
       <div class="top-title" id="chatTitle">新对话</div>
       <div class="top-right">
         <span class="badge" id="backendBadge" title="当前推理后端"><span class="dot"></span><span id="backendLabel">检测中…</span></span>
+        <button class="icon-btn" id="dataBtn" title="数据工作台" aria-label="数据工作台">▦</button>
         <button class="icon-btn" id="exportBtn" title="导出对话" aria-label="导出对话">↧</button>
         <button class="icon-btn" id="themeBtn" title="切换主题" aria-label="切换主题">☾</button>
         <button class="icon-btn" id="settingsBtn" title="设置" aria-label="设置">⚙</button>
@@ -70,6 +72,8 @@
         <div class="starter-grid" id="starterGrid"></div>
         <div class="welcome-foot">
           <span>本地模型：<code>sojourner launch --port 8765</code></span>
+          <span class="sep">·</span>
+          <button class="link-btn" id="welcomeData" type="button">上传数据并分析</button>
           <span class="sep">·</span>
           <button class="link-btn" id="welcomeDownload" type="button">免费下载 / 本地部署</button>
           <span class="sep">·</span>
@@ -109,7 +113,46 @@
   </aside>
 </div>
 
+<!-- Data Lab overlay -->
+<div class="data-lab hidden" id="dataLab">
+  <div class="dl-head">
+    <div class="dl-title"><span class="dl-logo">▦</span><div><strong>Sojourner 数据工作台</strong>
+      <div class="dl-sub">上传 CSV / Excel / JSON / Python 代码 · 清洗 · 分析 · 可视化 · 全程本地</div></div></div>
+    <div class="dl-head-actions">
+      <span class="dl-privacy" id="dlPrivacy">● 本地处理 · 零 token</span>
+      <button class="icon-btn" id="dataLabClose" aria-label="关闭数据工作台">✕</button>
+    </div>
+  </div>
+  <div class="dl-main">
+    <aside class="dl-side">
+      <div class="section-title">导入文件</div>
+      <div class="dl-drop" id="dlDrop">
+        <div class="dl-drop-ico">⬆</div>
+        <div>拖拽文件到此处，或点击选择</div>
+        <div class="dl-drop-hint">CSV / TSV / XLSX / JSON / JSONL / PY / 代码 · 单文件 ≤ 10MB</div>
+        <input type="file" id="dlFile" hidden multiple
+               accept=".csv,.tsv,.txt,.json,.jsonl,.ndjson,.xlsx,.xlsm,.py,.js,.ts,.tsx,.jsx,.md,.sql,.sh,.log,.yml,.yaml">
+      </div>
+      <div class="dl-or">或直接粘贴内容</div>
+      <div class="dl-paste">
+        <input id="dlPasteName" placeholder="名称，如 sales.csv / analysis.py">
+        <textarea id="dlPasteText" rows="3" placeholder="粘贴 CSV、JSON 或 Python 代码…"></textarea>
+        <button class="btn" id="dlPasteBtn" type="button">导入粘贴内容</button>
+      </div>
+      <div class="section-title">数据集 <span id="dlCount" class="dl-count">0</span></div>
+      <div class="dl-list" id="dlList"></div>
+      <div class="dl-side-foot">
+        <button class="btn danger" id="dlClearBtn" type="button">清空本地数据集</button>
+      </div>
+    </aside>
+    <section class="dl-content" id="dlContent">
+      <div class="dl-empty">请选择或上传一个数据集开始处理</div>
+    </section>
+  </div>
+</div>
+
 <div class="toast-wrap" id="toastWrap"></div>
+<script src="/static/data_lab.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

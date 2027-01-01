@@ -446,9 +446,28 @@ def model_dir(name: str, root: Path = ROOT) -> Path | None:
     return Path(root) / rel if rel else None
 
 
+def _source_stale(root: Path, zip_path: Path) -> bool:
+    """Rebuild the cached bundle when any packaged source file changed."""
+    built = zip_path.stat().st_mtime
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in EXCLUDED_DIRS]
+        dirnames[:] = [d for d in dirnames if not (Path(dirpath) == root / "sojourner/web" and d == "data")]
+        for name in filenames:
+            p = Path(dirpath) / name
+            if _should_skip(p.relative_to(root)):
+                continue
+            if p.suffix in (".py", ".js", ".css", ".html", ".md", ".toml", ".json", ".txt", ".bat", ".sh", ".yml"):
+                try:
+                    if p.stat().st_mtime > built:
+                        return True
+                except OSError:
+                    continue
+    return False
+
+
 def _ensure_source_zip(root: Path, cache_dir: Path | None = None) -> Path:
     target = (Path(cache_dir) if cache_dir else _cache_dir()) / f"sojourner-{VERSION}-source.zip"
-    if not target.is_file():
+    if not target.is_file() or _source_stale(root, target):
         return build_source_zip(root, dest=cache_dir)
     return target
 

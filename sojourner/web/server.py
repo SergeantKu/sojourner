@@ -31,10 +31,23 @@ Endpoints:
     GET  /api/evolution/stream?job=<id>   SSE live log stream
     GET  /api/downloads          free open-source download catalog & LAN info
     GET  /downloads/<name>       streamed download (source zip, scripts, model weights)
+    GET  /api/data/capabilities  data lab limits, formats and dataset list
+    POST /api/data/upload        raw binary upload (X-Filename header)
+    POST /api/data/paste         paste CSV/JSON/Python code as a dataset
+    GET  /api/data/datasets      list datasets
+    GET  /api/data/datasets/<id> preview (?limit=&offset=)
+    DELETE /api/data/datasets/<id> | /api/data/datasets
+    POST /api/data/datasets/<id>/sheet      select an XLSX worksheet
+    POST /api/data/datasets/<id>/transform  cleaning & transformation ops
+    GET|POST /api/data/datasets/<id>/analyze  statistics, charts, groupby
+    GET  /api/data/datasets/<id>/export?format=csv|json
+    POST /api/data/run           restricted Python analysis on a dataset
 """
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import mimetypes
 import os
@@ -48,7 +61,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import downloads
+from . import data_lab, downloads
 from .evolution_jobs import EvolutionManager
 
 HERE = Path(__file__).resolve().parent
@@ -493,6 +506,8 @@ class WebHandler(BaseHTTPRequestHandler):
     evolution: EvolutionManager = EvolutionManager()
     downloads_root: Path = downloads.ROOT
     downloads_cache: Path | None = None
+    public_host: bool = False
+    data_store: data_lab.DatasetStore = data_lab.DatasetStore()
 
     def log_message(self, fmt: str, *args) -> None:
         print(f"[web] {self.address_string()} - {fmt % args}", flush=True)
@@ -548,14 +563,14 @@ class WebHandler(BaseHTTPRequestHandler):
     def _err(self, status: int, message: str) -> None:
         self._json(status, {"error": {"message": message}})
 
-    def _body(self) -> dict:
+    def _body(self, max_bytes: int = MAX_BODY) -> dict:
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError as exc:
             raise ValueError("invalid Content-Length") from exc
         if length < 0:
             raise ValueError("invalid Content-Length")
-        if length > MAX_BODY:
+        if length > max_bytes:
             raise ValueError("request body too large")
         def reject_constant(token: str):
             raise ValueError(f"invalid JSON constant: {token}")
@@ -610,7 +625,8 @@ class WebHandler(BaseHTTPRequestHandler):
                 "prompts": PROMPT_LIBRARY,
                 "starters": STARTERS,
                 "features": ["streaming", "conversations", "markdown", "tools", "attachments",
-                             "export", "themes", "shortcuts", "local-first"],
+                             "export", "themes", "shortcuts", "local-first", "data-lab",
+                             "cleaning", "analytics", "python-sandbox"],
             })
         elif path == "/api/conversations":
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("q", [""])[0]
@@ -643,6 +659,13 @@ class WebHandler(BaseHTTPRequestHandler):
                 self._err(404, "job not found")
             else:
                 self._evolution_stream(jid)
+        elif path == "/api/data/capabilities":
+            self._json(200, {"capabilities": data_lab.capabilities(self.public_host),
+                             "datasets": self.data_store.list()})
+        elif path == "/api/data/datasets":
+            self._json(200, {"datasets": self.data_store.list()})
+        elif path.startswith("/api/data/datasets/"):
+            self._data_dataset_get(path[len("/api/data/datasets/"):])
         elif path.startswith("/static/"):
             self._static(path[len("/static/"):])
         elif path in ("/favicon.ico", "/favicon.svg", "/logo.svg"):
@@ -756,11 +779,149 @@ class WebHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    # -----------------------------------------------------------------------
+    # Data Lab (local upload / clean / analyze / restricted Python)
+    # -----------------------------------------------------------------------
+
+    def _data_upload(self) -> None:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self._err(400, "invalid Content-Length")
+            return
+        if length <= 0 or length > data_lab.MAX_FILE_BYTES:
+            # Drain exactly Content-Length bytes so the client receives a clean HTTP 400
+            remaining = min(length, data_lab.MAX_FILE_BYTES + 2 * 1024 * 1024)
+            while remaining > 0:
+                chunk = self.rfile.read(min(65536, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+            self._err(400, f"文件大小需在 1B ~ {data_lab.MAX_FILE_BYTES // (1024 * 1024)}MB 之间")
+            return
+        raw = self.rfile.read(length)
+        name = urllib.parse.unquote(self.headers.get("X-Filename") or "upload")
+        try:
+            parsed = data_lab.parse_upload(name, raw)
+            meta = self.data_store.add(parsed)
+            self._json(200, {"dataset": meta, "preview": self.data_store.preview(meta["id"])})
+        except data_lab.DataError as exc:
+            self._err(400, str(exc))
+
+    def _data_dataset_get(self, rest: str) -> None:
+        parts = rest.split("/")
+        did = parts[0]
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", did):
+            self._err(400, "invalid dataset id")
+            return
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        if len(parts) == 2 and parts[1] == "export":
+            rec = self.data_store.get(did)
+            if rec is None or rec.get("kind") != "table":
+                self._err(404, "table dataset not found")
+                return
+            fmt = (q.get("format") or ["csv"])[0].lower()
+            if fmt == "json":
+                body = json.dumps(rec.get("rows", []), ensure_ascii=False, indent=2).encode("utf-8")
+                ctype, fname = "application/json; charset=utf-8", f"sojourner-{did}.json"
+            else:
+                buf = io.StringIO()
+                writer = csv.DictWriter(buf, fieldnames=rec.get("columns", []), extrasaction="ignore")
+                writer.writeheader()
+                writer.writerows(rec.get("rows", []))
+                body = ("\ufeff" + buf.getvalue()).encode("utf-8")
+                ctype, fname = "text/csv; charset=utf-8", f"sojourner-{did}.csv"
+            self._begin_download(200, len(body), ctype, fname)
+            if not getattr(self, "_head_only", False):
+                self.wfile.write(body)
+            return
+        if len(parts) == 2 and parts[1] == "analyze":
+            rec = self.data_store.get(did)
+            if rec is None:
+                self._err(404, "dataset not found")
+            elif rec.get("kind") != "table":
+                self._err(400, "请选择表格数据集进行分析")
+            else:
+                try:
+                    analysis = data_lab.analyze(
+                        rec.get("columns", []), rec.get("rows", []),
+                        group_by=(q.get("group_by") or [""])[0],
+                        agg=(q.get("agg") or ["count"])[0],
+                        value_col=(q.get("value_col") or [""])[0],
+                        hist_col=(q.get("hist_col") or [""])[0],
+                        bins=int((q.get("bins") or ["8"])[0] or 8),
+                    )
+                    self._json(200, {"analysis": analysis})
+                except (ValueError, data_lab.DataError) as exc:
+                    self._err(400, str(exc))
+            return
+        if len(parts) != 1:
+            self._err(404, "unknown path")
+            return
+        preview = self.data_store.preview(did, int((q.get("limit") or [200])[0]),
+                                          int((q.get("offset") or [0])[0]))
+        if preview is None:
+            self._err(404, "dataset not found")
+        else:
+            self._json(200, {"dataset": preview})
+
+    def _data_dataset_post(self, rest: str, payload: dict) -> None:
+        parts = rest.split("/")
+        if len(parts) != 2 or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", parts[0]):
+            self._err(404, "unknown data path")
+            return
+        did, action = parts
+        rec = self.data_store.get(did)
+        if rec is None:
+            self._err(404, "dataset not found")
+            return
+        try:
+            if action == "sheet":
+                meta = self.data_store.select_sheet(did, str(payload.get("sheet") or ""))
+                if meta is None:
+                    self._err(404, "sheet not found")
+                    return
+                self._json(200, {"dataset": meta, "preview": self.data_store.preview(meta["id"])})
+            elif action == "transform":
+                if rec.get("kind") != "table":
+                    raise data_lab.DataError("代码文件不能直接做表格清洗")
+                ops = payload.get("ops")
+                if payload.get("preset") == "standard_clean" and not ops:
+                    ops = data_lab.standard_clean_ops(rec.get("columns", []), rec.get("rows", []))
+                if not isinstance(ops, list) or not ops:
+                    raise data_lab.DataError("请提供至少一条清洗算子")
+                cols, rows, log = data_lab.apply_ops(rec.get("columns", []), rec.get("rows", []), ops)
+                meta = self.data_store.add({
+                    "name": f"{Path(rec['name']).stem} · 清洗{len(self.data_store.list())}.csv",
+                    "kind": "table", "suffix": ".csv", "size": rec.get("size", 0),
+                    "columns": cols, "rows": rows,
+                }, derived_from=did, transform_log=log)
+                self._json(200, {"dataset": meta, "preview": self.data_store.preview(meta["id"]), "log": log})
+            elif action == "analyze":
+                if rec.get("kind") != "table":
+                    raise data_lab.DataError("请选择表格数据集进行分析")
+                q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query) if not payload else {}
+                arg = lambda k, d="": str((payload.get(k) or (q.get(k) or [d])[0]) or d)
+                analysis = data_lab.analyze(
+                    rec.get("columns", []), rec.get("rows", []),
+                    group_by=arg("group_by"), agg=arg("agg", "count"),
+                    value_col=arg("value_col"), hist_col=arg("hist_col"),
+                    bins=int(arg("bins", "8") or 8),
+                )
+                self._json(200, {"analysis": analysis})
+            else:
+                self._err(404, "unknown data action")
+        except (data_lab.DataError, ValueError) as exc:
+            self._err(400, str(exc))
+
     def do_POST(self) -> None:
         if not self._same_origin():
             self._err(403, "cross-origin request forbidden")
             return
         path = self._path()
+        if path == "/api/data/upload":
+            self._data_upload()
+            return
         try:
             payload = self._body()
         except Exception as exc:
@@ -793,6 +954,35 @@ class WebHandler(BaseHTTPRequestHandler):
                 self._err(400, "messages must be a non-empty list")
                 return
             self._chat(payload)
+        elif path == "/api/data/paste":
+            try:
+                name = str(payload.get("name") or "粘贴内容.txt")
+                content = payload.get("content")
+                if not isinstance(content, str):
+                    raise data_lab.DataError("content 必须是字符串")
+                parsed = data_lab.parse_upload(name, content.encode("utf-8"))
+                meta = self.data_store.add(parsed)
+                self._json(200, {"dataset": meta, "preview": self.data_store.preview(meta["id"])})
+            except data_lab.DataError as exc:
+                self._err(400, str(exc))
+        elif path == "/api/data/run":
+            try:
+                did = str(payload.get("dataset_id") or "")
+                rec = self.data_store.get(did) if did else None
+                columns = rec.get("columns", []) if rec else []
+                rows = rec.get("rows", []) if rec else []
+                result = data_lab.run_python(
+                    payload.get("code") or "", columns, rows,
+                    timeout=int(payload.get("timeout") or data_lab.CODE_TIMEOUT),
+                    enabled=data_lab.code_enabled(self.public_host),
+                )
+                self._json(200, {"run": result})
+            except (data_lab.DataError, ValueError) as exc:
+                self._err(400, str(exc))
+            except PermissionError as exc:
+                self._err(403, str(exc))
+        elif path.startswith("/api/data/datasets/"):
+            self._data_dataset_post(path[len("/api/data/datasets/"):], payload)
         else:
             self._err(404, f"unknown path: {path}")
 
@@ -809,6 +999,14 @@ class WebHandler(BaseHTTPRequestHandler):
                 self._json(200, {"deleted": cid})
             else:
                 self._err(404, "conversation not found")
+        elif path == "/api/data/datasets":
+            self._json(200, {"cleared": self.data_store.clear()})
+        elif path.startswith("/api/data/datasets/"):
+            did = path.rsplit("/", 1)[-1]
+            if self.data_store.delete(did):
+                self._json(200, {"deleted": did})
+            else:
+                self._err(404, "dataset not found")
         else:
             self._err(404, f"unknown path: {path}")
 
@@ -907,7 +1105,8 @@ def build_server(host: str | None = None, port: int | None = None,
                  store: ConversationStore | None = None,
                  evolution: EvolutionManager | None = None,
                  downloads_root: Path | None = None,
-                 downloads_cache: Path | None = None) -> ThreadingHTTPServer:
+                 downloads_cache: Path | None = None,
+                 data_store: data_lab.DatasetStore | None = None) -> ThreadingHTTPServer:
     port = int(port if port is not None else os.environ.get("PORT", 8766))
     host = host or os.environ.get("HOST", "0.0.0.0" if os.environ.get("PORT") else "127.0.0.1")
     public_host = host not in ("127.0.0.1", "localhost", "::1")
@@ -915,7 +1114,9 @@ def build_server(host: str | None = None, port: int | None = None,
     handler = type("BoundWebHandler", (WebHandler,),
                    {"store": store or WebHandler.store, "evolution": evo,
                     "downloads_root": downloads_root or WebHandler.downloads_root,
-                    "downloads_cache": downloads_cache or WebHandler.downloads_cache})
+                    "downloads_cache": downloads_cache or WebHandler.downloads_cache,
+                    "public_host": public_host,
+                    "data_store": data_store or WebHandler.data_store})
     return ThreadingHTTPServer((host, port), handler)
 
 

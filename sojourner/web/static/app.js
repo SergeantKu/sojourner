@@ -744,6 +744,11 @@
     $('scrim').classList.remove('hidden');
     const s = state.settings;
     const body = $('drawerBody');
+    if (panel === 'data') {
+      closeDrawer();
+      if (window.SojournerDataLab) window.SojournerDataLab.open();
+      return;
+    }
     if (panel === 'settings') {
       $('drawerTitle').textContent = '设置';
       body.innerHTML = `
@@ -865,6 +870,7 @@
           <li>本地模型 / 自定义 OpenAI 兼容接口 / 演示模式</li>
           <li>环境验证式自进化面板：干跑校验、基线测量、完整轮次与实时日志</li>
           <li>免费开源下载与跨设备部署：源码包、电脑/平板/手机启动脚本、模型权重流式下载、PWA</li>
+          <li>本地数据工作台：CSV / Excel / JSON / Python 代码上传，清洗流水线、统计分析与图表、受限 Python 运行</li>
           <li>深度/浅色主题、快捷键、移动端适配</li>
         </ul>
         <div class="section-title">信息</div>
@@ -948,6 +954,7 @@
     $('exportBtn').onclick = exportChat;
     $('settingsBtn').onclick = $('openSettings').onclick = () => openDrawer('settings');
     $('welcomeDownload').onclick = () => openDrawer('downloads');
+    $('welcomeData').onclick = $('dataBtn').onclick = () => openDrawer('data');
     $('drawerClose').onclick = $('scrim').onclick = closeDrawer;
     $('themeBtn').onclick = () => {
       state.theme = state.theme === 'dark' ? 'light' : 'dark';
