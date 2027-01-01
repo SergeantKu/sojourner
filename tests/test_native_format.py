@@ -67,6 +67,30 @@ class NativeFormatTests(unittest.TestCase):
         self.assertEqual(content, "我是 Sojourner，本地 AI 助手。")
         self.assertEqual(calls, [])
 
+    def test_parse_lenient_recovers_unterminated_call(self):
+        # strict regex requires a closed block; the lenient fallback must
+        # recover the call so the agent loop is not left with an empty step
+        text = TOOL_CALLS_BEGIN + TOOL_CALL_BEGIN + "function" + TOOL_SEP \
+            + 'write_file\n```json\n{"path": "a.py", "content": "x"}'
+        content, calls = parse_assistant_text(text)
+        self.assertEqual(content, "")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].name, "write_file")
+        self.assertEqual(calls[0].arguments["path"], "a.py")
+
+    def test_parse_lenient_recovers_truncated_json(self):
+        text = TOOL_CALLS_BEGIN + TOOL_CALL_BEGIN + "function" + TOOL_SEP \
+            + 'finish\n```json\n{"summary": "cre'
+        _, calls = parse_assistant_text(text)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].name, "finish")
+        self.assertIn("_raw_arguments", calls[0].arguments)
+
+    def test_parse_lenient_ignores_garbage_block(self):
+        text = TOOL_CALLS_BEGIN + TOOL_CALL_BEGIN + TOOL_SEP + "\n???"
+        _, calls = parse_assistant_text(text)
+        self.assertEqual(calls, [])
+
     def test_parse_keeps_text_around_malformed_artifact(self):
         content, calls = parse_assistant_text("<\uff5cAssistant\uff5c>你好")
         self.assertEqual(content, "你好")

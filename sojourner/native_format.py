@@ -113,4 +113,46 @@ def parse_assistant_text(text: str) -> tuple[str, list[ToolCall]]:
         if not isinstance(arguments, dict):
             arguments = {"value": arguments}
         calls.append(ToolCall(id=f"call_{len(calls) + 1}", name=name, arguments=arguments))
+    if not calls and TOOL_CALLS_BEGIN in text:
+        # Lenient fallback: small models sometimes emit an unterminated or
+        # otherwise malformed tool-call block. Recover what we can instead of
+        # silently returning an empty step.
+        calls = _lenient_tool_calls(text)
     return head, calls
+
+
+def _lenient_tool_calls(text: str) -> list[ToolCall]:
+    calls: list[ToolCall] = []
+    for chunk in text.split(TOOL_CALL_BEGIN)[1:]:
+        chunk = chunk.split(TOOL_CALL_END)[0].split(TOOL_CALLS_BEGIN)[0]
+        if TOOL_SEP not in chunk:
+            continue
+        _, _, rest = chunk.partition(TOOL_SEP)
+        first_line, _, body = rest.partition("\n")
+        name = first_line.replace("function", " ", 1).strip()
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            continue
+        raw = body.strip()
+        if raw.startswith("```"):
+            raw = raw.removeprefix("```json").removeprefix("```").strip()
+        arguments = _longest_json_object(raw)
+        if arguments is None:
+            arguments = {"_raw_arguments": raw}
+        calls.append(ToolCall(id=f"call_{len(calls) + 1}", name=name, arguments=arguments))
+    return calls
+
+
+def _longest_json_object(raw: str) -> dict | None:
+    """Best-effort: parse the longest valid JSON object prefix of *raw*."""
+    for end in range(len(raw), 0, -1):
+        snippet = raw[:end]
+        if snippet[-1] not in "}]":
+            continue
+        try:
+            value = json.loads(snippet)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict):
+            return value
+        return {"value": value}
+    return None
