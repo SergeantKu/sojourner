@@ -1,23 +1,80 @@
 """Layered permission gate for agent tool calls.
 
-Layers, checked in order:
-  1. sandbox   - every path must resolve inside the workspace root
-  2. denylist  - hard-blocked destructive commands regardless of mode
-  3. allowlist - read-only shell commands are auto-approved
-  4. mode      - readonly / ask / auto decides the rest
+DeepSeek-style three-tier permission model:
 
-This mirrors the layered "independent failure" idea described in public
-write-ups of modern coding agents. It is a policy layer, not a security
-sandbox: real isolation still requires a container or VM.
+    full     完全操作 — the AI may act directly: edit files, run commands,
+             and drive desktop apps / web pages (GUI & browser control).
+    ask      需授权 — every state-changing or risky action first asks the user.
+    readonly 不允许 — nothing that mutates state; reads and safe queries only.
+
+Checked in order:
+  1. sandbox   - every path must resolve inside the workspace root
+  2. denylist  - hard-blocked destructive commands regardless of tier
+  3. tier      - full / ask / readonly decides the rest, per capability
+
+Compatibility: the legacy mode names ``auto`` (-> full) and ``ask``/``readonly``
+are still accepted. ``full`` is the new canonical name for auto-approve.
+
+This is a *policy* layer, not a security sandbox: driving a real desktop or
+browser still requires an isolation boundary (container / VM), and the GUI
+capabilities only work when the corresponding browser-use / computer-use
+connectors are installed and authorised.
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
-MODES = ("readonly", "ask", "auto")
+# Canonical permission tiers (DeepSeek-style).
+TIERS = ("full", "ask", "readonly")
+
+# Backward-compatible alias for the legacy name (auto was the old "full").
+MODES = ("readonly", "ask", "full", "auto")
+
+# Legacy mode names, mapped onto the canonical tiers.
+_LEGACY_ALIASES = {
+    "auto": "full",
+}
+
+# A capability must be at least this tier to be auto-approved. Anything in
+# TIER_REQUIRES_ASK is denied under readonly and asks under ask. Anything in
+# TIER_DENIED is always blocked (subject to the denylist too).
+TIER_FULL = "full"
+TIER_ASK = "ask"
+TIER_DENIED = "denied"
+
+# Capability -> minimum tier for silent auto-approval.
+# "denied" capabilities can never be auto-approved; they only run under
+# "full" after the (optional) approve hook, or are hard-blocked.
+CAPABILITY_TIER: dict[str, str] = {
+    # --- read-only / control -------------------------------------------------
+    "read_file": TIER_FULL,       # safe read, allowed even in readonly
+    "list_dir": TIER_FULL,
+    "finish": TIER_FULL,
+    "search_web": TIER_FULL,      # read-only web lookup
+    "browser_click": TIER_ASK,    # read-ish UI action, but acts on a live page
+    "browser_screenshot": TIER_FULL,
+    "computer_screenshot": TIER_FULL,
+    # --- workspace writes -----------------------------------------------------
+    "write_file": TIER_ASK,
+    "edit_file": TIER_ASK,
+    # --- shell ----------------------------------------------------------------
+    "run_shell": TIER_ASK,
+    # --- GUI / browser control (deepseek-style "operate apps & web") ----------
+    "browser_open": TIER_ASK,     # opening a URL is benign, still gated
+    "browser_type": TIER_ASK,
+    "browser_click": TIER_ASK,
+    "computer_type": TIER_ASK,
+    "computer_click": TIER_ASK,
+    "computer_key": TIER_ASK,
+    "computer_open_app": TIER_ASK,
+}
+
+# Read-only capabilities: always allowed regardless of tier.
+READONLY_CAPABILITIES = {"read_file", "list_dir", "finish", "search_web",
+                         "browser_screenshot", "computer_screenshot"}
 
 
 @dataclass
@@ -25,9 +82,10 @@ class Decision:
     action: str  # "allow" | "deny" | "ask"
     reason: str
     layer: str
+    tier: str | None = None
 
 
-# (pattern, human-readable reason) - always denied, even in auto mode.
+# (pattern, human-readable reason) - always denied, even in full tier.
 _DENY_RULES: list[tuple[re.Pattern, str]] = [
     (re.compile(r"\brm\s+(?:-[a-z]+\s+)*(-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r)\b", re.I),
      "recursive forced delete"),
@@ -53,7 +111,7 @@ _DENY_RULES: list[tuple[re.Pattern, str]] = [
      "fork bomb"),
 ]
 
-# Read-only commands that never modify the workspace.
+# Read-only shell commands that never modify the workspace.
 _READONLY_CMD = re.compile(
     r"^\s*(?:pytest|git\s+(?:status|diff|log|show|branch)\b|ls\b|dir\b|cat\b|type\b|"
     r"pwd\b|python\s+-m\s+(?:pytest|unittest)\b)",
@@ -63,15 +121,31 @@ _READONLY_CMD = re.compile(
 PATH_TOOLS = {"read_file", "write_file", "edit_file", "list_dir"}
 
 
+def normalize_tier(tier: str) -> str:
+    """Map a user-facing mode string to a canonical tier."""
+    tier = str(tier).strip().lower()
+    tier = _LEGACY_ALIASES.get(tier, tier)
+    if tier not in TIERS:
+        raise ValueError(f"tier must be one of {TIERS}, got {tier!r}")
+    return tier
+
+
 @dataclass
 class Policy:
     workspace: Path
-    mode: str = "ask"
+    mode: str = "ask"  # alias for tier, kept for backward compat
+    # Session-scoped approval memory: a capability (or capability+target key)
+    # the user already approved this session may skip the next prompt.
+    remember: bool = True
+    _approved: set[str] = field(default_factory=set, repr=False)
 
     def __post_init__(self) -> None:
         self.workspace = Path(self.workspace).resolve()
-        if self.mode not in MODES:
-            raise ValueError(f"mode must be one of {MODES}, got {self.mode!r}")
+        self.mode = normalize_tier(self.mode)
+
+    @property
+    def tier(self) -> str:
+        return self.mode
 
     def resolve(self, path: str) -> Path:
         candidate = Path(path)
@@ -104,33 +178,60 @@ class Policy:
                 return Decision("deny", f"blocked command ({reason})", "denylist")
         return None
 
+    # -- session approval memory -----------------------------------------
+    def _approval_key(self, tool: str, args: dict) -> str:
+        return tool
+
+    def mark_approved(self, tool: str, args: dict | None = None) -> None:
+        self._approved.add(self._approval_key(tool, args or {}))
+
+    def was_approved(self, tool: str, args: dict | None = None) -> bool:
+        return self._approval_key(tool, args or {}) in self._approved
+
     # -- public ----------------------------------------------------------
     def evaluate(self, tool: str, args: dict) -> Decision:
         sandbox = self._sandbox(tool, args)
         if sandbox:
             return sandbox
 
-        if tool in ("read_file", "list_dir", "finish"):
-            return Decision("allow", "read-only or control tool", "allow")
+        # Read-only capabilities always pass (still subject to sandbox above).
+        if tool in READONLY_CAPABILITIES:
+            return Decision("allow", "read-only or control tool", "tier", self.tier)
 
-        if tool in ("write_file", "edit_file"):
-            if self.mode == "readonly":
-                return Decision("deny", "workspace is read-only", "mode")
-            if self.mode == "ask":
-                return Decision("ask", f"{tool} inside workspace", "mode")
-            return Decision("allow", "auto-approved workspace write", "mode")
+        required = CAPABILITY_TIER.get(tool)
+        if required is None:
+            return Decision("deny", f"unknown tool {tool!r}", "default", self.tier)
 
+        # run_shell needs extra denylist + readonly-command checks.
         if tool == "run_shell":
             command = str(args.get("command", ""))
-            if self.mode == "readonly":
-                return Decision("deny", "workspace is read-only", "mode")
+            if self.tier == "readonly":
+                return Decision("deny", "workspace is read-only", "tier", self.tier)
             denied = self._denylist(command)
             if denied:
                 return denied
-            if self.mode == "auto":
-                return Decision("allow", "auto-approved shell command (passed denylist)", "mode")
+            if self.tier == "full":
+                return Decision("allow", "auto-approved shell command (passed denylist)", "tier", self.tier)
             if _READONLY_CMD.search(command):
-                return Decision("allow", "read-only shell command", "allowlist")
-            return Decision("ask", "shell command may modify state", "mode")
+                return Decision("allow", "read-only shell command", "allowlist", self.tier)
+            if self.remember and self.was_approved(tool, args):
+                return Decision("allow", "user approved this command earlier in the session", "remember", self.tier)
+            return Decision("ask", "shell command may modify state", "tier", self.tier)
 
-        return Decision("deny", f"unknown tool {tool!r}", "default")
+        # Generic tier decision for every other capability.
+        if required == TIER_DENIED:
+            return Decision("deny", f"{tool} is disabled in this environment", "tier", self.tier)
+        if self.tier == "readonly":
+            return Decision("deny", f"{tool} writes or mutates state; blocked in readonly", "tier", self.tier)
+        if self.tier == "full":
+            if required == TIER_FULL:
+                return Decision("allow", f"auto-approved {tool} (full tier)", "tier", self.tier)
+            if self.remember and self.was_approved(tool, args):
+                return Decision("allow", f"user approved {tool} earlier this session", "remember", self.tier)
+            return Decision("allow", f"auto-approved {tool} (full tier)", "tier", self.tier)
+        # ask tier
+        if required == TIER_ASK:
+            if self.remember and self.was_approved(tool, args):
+                return Decision("allow", f"user approved {tool} earlier this session", "remember", self.tier)
+            return Decision("ask", f"{tool} may change state; awaiting authorisation", "tier", self.tier)
+        return Decision("allow", f"auto-approved {tool}", "tier", self.tier)

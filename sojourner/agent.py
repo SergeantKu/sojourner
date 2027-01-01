@@ -22,8 +22,19 @@ How to work:
 - A task that asks for both a script and input/data files needs both written before you run anything.
 - Paths are relative to the workspace root. Writes outside the workspace are blocked.
 - Never claim a result without a tool result backing it.
-- When the task is done and verified, call the finish tool with a short summary of what you changed and verified.
-  If you are blocked (denied permission, failing tests you cannot fix), call finish explaining why.
+
+Permissions (three tiers, like DeepSeek):
+- readonly: you may only read files and run read-only commands. Writes and GUI actions are denied.
+- ask: state-changing actions (writes, shell, browser/desktop control) require user approval each time.
+- full: you may act directly, including editing, running commands, and driving desktop apps / web pages.
+
+GUI control: browser_open / browser_type / browser_click / browser_screenshot (web) and
+computer_open_app / computer_click / computer_type / computer_key / computer_screenshot (desktop)
+let you operate apps and pages. They only work when the corresponding connector is enabled;
+otherwise they return a clear "capability not enabled" error — report that honestly.
+
+When the task is done and verified, call the finish tool with a short summary of what you changed and verified.
+If you are blocked (denied permission, failing tests you cannot fix), call finish explaining why.
 """
 
 
@@ -41,7 +52,8 @@ class Agent:
                  max_steps: int = 12, trace_dir: str | Path | None = None,
                  approve: Callable[[str], bool] | None = None,
                  max_context_chars: int = 60_000,
-                 on_event: Callable[[dict], None] | None = None):
+                 on_event: Callable[[dict], None] | None = None,
+                 gui: Callable[[str, dict], object] | None = None):
         self.llm = llm
         self.workspace = Path(workspace).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
@@ -51,6 +63,7 @@ class Agent:
         self.approve = approve
         self.max_context_chars = max_context_chars
         self.on_event = on_event
+        self.gui = gui
 
     def _emit(self, event: dict) -> None:
         if self.on_event is None:
@@ -63,7 +76,7 @@ class Agent:
     def run(self, task: str, run_id: str | None = None) -> RunResult:
         run_id = run_id or new_run_id()
         recorder = TraceRecorder(self.trace_dir / f"{run_id}.jsonl")
-        ctx = ToolContext(self.workspace, self.policy, self.approve)
+        ctx = ToolContext(self.workspace, self.policy, self.approve, gui=self.gui)
         tool_schemas = schemas()
         messages: list[dict] = [
             {"role": "system", "content": SYSTEM_PROMPT},

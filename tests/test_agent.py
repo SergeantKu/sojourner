@@ -109,8 +109,8 @@ class AgentTests(unittest.TestCase):
         ])
         result = self.make_agent(llm, mode="readonly", approve=lambda _: True).run("write")
         tools = [m for m in result.messages if m["role"] == "tool"]
-        self.assertIn("DENIED [mode]", tools[0]["content"])
-        self.assertIn("DENIED [mode]", tools[1]["content"])
+        self.assertIn("DENIED [tier]", tools[0]["content"])
+        self.assertIn("DENIED [tier]", tools[1]["content"])
         self.assertFalse((self.ws / "a.txt").exists())
 
     def test_ask_mode_requires_approval(self):

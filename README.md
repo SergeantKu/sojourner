@@ -20,7 +20,7 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 
 | 项目状态 | |
 | --- | --- |
-| 离线单测 | 174 项，全部通过（无需 API / GPU） |
+| 离线单测 | 189 项，全部通过（无需 API / GPU） |
 | 作者 | Shaojun Gu |
 | 许可证 | MIT（代码、SFT 数据、适配器权重） |
 | 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，84 步 / 16.8 分钟 |
@@ -79,10 +79,10 @@ sojourner run "Create hello.py that prints 'hello from Sojourner' and run it." \
   --local-model checkpoints/sojourner-lora-merged --mode auto --workspace ./playground
 ```
 
-模式说明：`readonly` 只读；`ask` 写文件与非常规 shell 命令逐条询问；`auto` 自动批准工作区内写操作和通过 denylist 的 shell。
+模式说明（参考 DeepSeek 的**操作权限三档**）：`full` 完全操作——AI 直接编辑文件、运行命令、驱动桌面应用与网页；`ask` 需授权——写文件、非常规 shell、GUI/浏览器操作逐条询问；`readonly` 不允许——只读与安全查询。`auto` 是 `full` 的旧别名，仍可识别。
 运行时终端会逐步打印每一步的工具调用与返回，`--quiet` 可关闭。
 
-> 权限层是策略层而非安全沙箱，真正的隔离需要容器或虚拟机。`auto` 模式会放行 denylist 之外的任意 shell 命令，请只在自己信任的工作区使用。
+> 权限层是策略层而非安全沙箱，真正的隔离需要容器或虚拟机。`full` 模式会放行 denylist 之外的任意 shell 命令，请只在自己信任的工作区使用。真实 GUI/浏览器控制（操作桌面应用与网页）还需安装并授权对应的浏览器/电脑控制插件，否则相关工具会如实返回「能力未启用」。
 
 ## 目录结构
 
@@ -90,7 +90,7 @@ sojourner run "Create hello.py that prints 'hello from Sojourner' and run it." \
 sojourner/
 ├── sojourner/            # Agent 核心（纯标准库；local_hf 按需导入 torch）
 │   ├── llm.py            #   OpenAI 兼容接口客户端（DeepSeek API / vLLM / Ollama 等）
-│   ├── permissions.py    #   分层权限门：sandbox → denylist → allowlist → mode
+│   ├── permissions.py    #   分层权限门：sandbox → denylist → allowlist → tier（full/ask/readonly 三档 + GUI 分级）
 │   ├── tools.py          #   工具注册表与内置工具
 │   ├── agent.py          #   Agent 循环、步数预算、上下文压缩
 │   ├── trace.py          #   轨迹记录与 SFT 导出
@@ -138,7 +138,7 @@ sojourner/
 
 | 设计思路 | 本项目位置 |
 | --- | --- |
-| 每一层独立判断，任一层拒绝即中止 | `permissions.py`：`sandbox`（路径越界）→ `denylist`（破坏性命令硬拦）→ `allowlist`（只读命令放行）→ `mode`（readonly / ask / auto） |
+| 每一层独立判断，任一层拒绝即中止 | `permissions.py`：`sandbox`（路径越界）→ `denylist`（破坏性命令硬拦）→ `allowlist`（只读命令放行）→ `tier`（full 完全操作 / ask 需授权 / readonly 不允许，含 GUI 与浏览器操作分级） |
 | 能力以工具注册表暴露 | `tools.py`：`read_file`、`write_file`、`edit_file`、`list_dir`、`run_shell`、`finish` |
 | 循环 + 步数上限 + 显式收尾 | `agent.py`：每一步记录 assistant 回复与工具结果，必须调用 `finish` 才算成功 |
 | 上下文变长后压缩旧工具输出 | `agent.py::_compact` |

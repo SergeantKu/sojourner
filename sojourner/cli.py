@@ -53,7 +53,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     else:
         llm = OpenAICompatLLM(base_url=args.base_url, api_key=args.api_key, model=args.model)
         print(f"mode=api model={llm.model}  endpoint={llm.base_url}")
-    approve = _interactive_approval if args.mode != "readonly" else None
+    approve = _interactive_approval if args.mode in ("ask",) else None
     agent = Agent(llm, workspace, policy=Policy(workspace, args.mode),
                   max_steps=args.max_steps, trace_dir=args.trace_dir, approve=approve,
                   on_event=None if args.quiet else _event_printer)
@@ -179,7 +179,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("task", help="task description for the agent")
     run.add_argument("--workspace", default=".", help="workspace directory (default: current)")
     run.add_argument("--mode", choices=MODES, default="ask",
-                     help="readonly | ask (confirm writes) | auto (auto-approve workspace ops)")
+                     help="full | ask (需授权) | readonly (不允许写)；auto=full 的旧别名")
     run.add_argument("--model", default=None, help="model name for the endpoint")
     run.add_argument("--base-url", default=None, help="OpenAI-compatible base URL")
     run.add_argument("--api-key", default=None, help="API key (or env SOJOURNER_API_KEY)")

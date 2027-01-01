@@ -1,0 +1,136 @@
+"""Tests for the DeepSeek-style three-tier permission model."""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from sojourner.permissions import (
+    CAPABILITY_TIER,
+    READONLY_CAPABILITIES,
+    TIERS,
+    Decision,
+    Policy,
+    normalize_tier,
+)
+from sojourner.tools import TOOLS, ToolContext, execute
+
+
+class TierNormalizationTests(unittest.TestCase):
+    def test_canonical_tiers(self):
+        self.assertEqual(normalize_tier("full"), "full")
+        self.assertEqual(normalize_tier("ask"), "ask")
+        self.assertEqual(normalize_tier("readonly"), "readonly")
+
+    def test_legacy_auto_maps_to_full(self):
+        self.assertEqual(normalize_tier("auto"), "full")
+
+    def test_invalid_tier_raises(self):
+        with self.assertRaises(ValueError):
+            normalize_tier("everything")
+
+    def test_every_capability_has_a_tier(self):
+        for name in TOOLS:
+            if name in READONLY_CAPABILITIES:
+                continue
+            self.assertIn(name, CAPABILITY_TIER, f"{name} missing from CAPABILITY_TIER")
+
+
+class ThreeTierDecisionTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.ws = Path(self._tmp.name) / "ws"
+        self.ws.mkdir()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _policy(self, tier):
+        return Policy(self.ws, tier)
+
+    def test_readonly_blocks_all_writes(self):
+        p = self._policy("readonly")
+        for tool in ("write_file", "edit_file", "run_shell"):
+            d = p.evaluate(tool, {"path": "a.txt", "content": "x", "command": "echo hi"})
+            self.assertEqual(d.action, "deny", f"{tool} should be denied in readonly")
+
+    def test_readonly_allows_reads(self):
+        p = self._policy("readonly")
+        self.assertEqual(p.evaluate("read_file", {"path": "a.txt"}).action, "allow")
+        self.assertEqual(p.evaluate("list_dir", {}).action, "allow")
+        self.assertEqual(p.evaluate("finish", {}).action, "allow")
+
+    def test_ask_requires_authorisation_for_writes(self):
+        p = self._policy("ask")
+        d = p.evaluate("write_file", {"path": "a.txt", "content": "x"})
+        self.assertEqual(d.action, "ask")
+
+    def test_full_auto_approves_writes(self):
+        p = self._policy("full")
+        d = p.evaluate("write_file", {"path": "a.txt", "content": "x"})
+        self.assertEqual(d.action, "allow")
+
+    def test_gui_tools_are_gated(self):
+        # GUI/browser control is denied in readonly and asks in ask tier.
+        gui_tools = [n for n in TOOLS if n.startswith(("browser_", "computer_"))]
+        self.assertTrue(gui_tools, "expected GUI tools to be registered")
+        readonly = self._policy("readonly")
+        for tool in gui_tools:
+            args = {"url": "https://x", "selector": "a", "text": "t",
+                    "app": "calc", "x": 0, "y": 0, "key": "enter"}
+            decision = readonly.evaluate(tool, args)
+            # screenshots are read-only and allowed; the rest are denied
+            if tool in ("browser_screenshot", "computer_screenshot"):
+                self.assertEqual(decision.action, "allow", tool)
+            else:
+                self.assertEqual(decision.action, "deny", tool)
+
+    def test_ask_tier_asks_for_gui_actions(self):
+        p = self._policy("ask")
+        d = p.evaluate("computer_open_app", {"app": "calc"})
+        self.assertEqual(d.action, "ask")
+
+    def test_full_tier_approves_gui_actions(self):
+        p = self._policy("full")
+        d = p.evaluate("computer_open_app", {"app": "calc"})
+        self.assertEqual(d.action, "allow")
+
+    def test_denylist_blocks_even_in_full(self):
+        p = self._policy("full")
+        d = p.evaluate("run_shell", {"command": "rm -rf /"})
+        self.assertEqual(d.action, "deny")
+        self.assertEqual(d.layer, "denylist")
+
+
+class ApprovalMemoryTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.ws = Path(self._tmp.name) / "ws"
+        self.ws.mkdir()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_ask_tier_remembers_approval(self):
+        p = Policy(self.ws, "ask", remember=True)
+        args = {"path": "a.txt", "content": "x"}
+        d1 = p.evaluate("write_file", args)
+        self.assertEqual(d1.action, "ask")
+        p.mark_approved("write_file", args)
+        d2 = p.evaluate("write_file", args)
+        self.assertEqual(d2.action, "allow")
+        self.assertEqual(d2.layer, "remember")
+
+    def test_gui_unavailable_without_connector(self):
+        ctx = ToolContext(self.ws, Policy(self.ws, "full"))
+        result = execute("computer_open_app", {"app": "calc"}, ctx)
+        self.assertFalse(result.ok)
+        self.assertIn("not enabled", result.output)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

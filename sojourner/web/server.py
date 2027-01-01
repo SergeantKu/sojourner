@@ -495,6 +495,14 @@ def iter_chat_chunks(payload: dict, resolved=None):
     deep_think = bool(payload.get("deep_think"))
     use_web_search = bool(payload.get("web_search"))
 
+    # 操作权限三档（参考 DeepSeek）：full / ask / readonly。仅本地后端真正执行
+    # Agent 工具时生效；这里先归一化并在流首部回显，供前端展示当前权限档位。
+    permission = str(payload.get("permission") or "ask").strip().lower()
+    if permission not in ("full", "ask", "readonly"):
+        permission = "ask"
+    yield {"choices": [{"delta": {}}],
+           "sojourner_permission": {"tier": permission}}
+
     # 全网搜索: fetch citable, key-free sources and inject them into the prompt.
     # With deep thinking on, this becomes a real DeepSeek-style combined mode:
     # plan several complementary queries -> multiple retrieval rounds -> merge

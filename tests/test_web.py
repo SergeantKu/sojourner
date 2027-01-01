@@ -724,7 +724,9 @@ class ChatModesTests(unittest.TestCase):
                 {"messages": [{"role": "user", "content": "sojourner 是什么"}],
                  "backend": "demo", "web_search": True}))
         self.assertEqual(captured["query"], "sojourner 是什么")
-        self.assertEqual(chunks[0]["sojourner_search"]["provider"], "bing")
+        search_chunks = [c["sojourner_search"] for c in chunks if c.get("sojourner_search")]
+        self.assertTrue(search_chunks)
+        self.assertEqual(search_chunks[0]["provider"], "bing")
         self.assertTrue(any((c.get("choices") or [{}])[0].get("delta", {}).get("content")
                             for c in chunks))
         # demo backend short-circuits before upstream; run a custom one to assert injection
@@ -786,7 +788,7 @@ class ChatModesTests(unittest.TestCase):
             chunks = list(server.iter_chat_chunks(
                 {"messages": [{"role": "user", "content": "sojourner 是什么"}],
                  "backend": "demo", "web_search": True, "deep_think": True}))
-        info = chunks[0]["sojourner_search"]
+        info = [c["sojourner_search"] for c in chunks if c.get("sojourner_search")][0]
         self.assertEqual(len(calls), 1)
         self.assertGreaterEqual(info["rounds"], 2)
         self.assertEqual(len(info["results"]), 2)
@@ -852,6 +854,28 @@ class ChatModesTests(unittest.TestCase):
         self.assertEqual(server._citation_footer({"results": [{"title": "A", "url": "u"}]},
                                                  "答案 [1]"), "")
         self.assertEqual(server._citation_footer(None, "答案"), "")
+
+    def test_permission_tier_is_echoed_and_normalised(self):
+        def fake_upstream(base_url, api_key, payload):
+            return ChatModesTests.FakeResp(json.dumps(
+                {"choices": [{"message": {"content": "ok"}}]}).encode())
+        with self.mock.patch.object(server, "_upstream_call", fake_upstream):
+            chunks = list(server.iter_chat_chunks(
+                {"messages": [{"role": "user", "content": "hi"}],
+                 "backend": "custom", "api_base": "http://127.0.0.1:9/v1",
+                 "permission": "full"}))
+        perm = [c["sojourner_permission"] for c in chunks if c.get("sojourner_permission")]
+        self.assertTrue(perm)
+        self.assertEqual(perm[0]["tier"], "full")
+
+        # invalid / missing tiers fall back to "ask"
+        with self.mock.patch.object(server, "_upstream_call", fake_upstream):
+            chunks = list(server.iter_chat_chunks(
+                {"messages": [{"role": "user", "content": "hi"}],
+                 "backend": "custom", "api_base": "http://127.0.0.1:9/v1",
+                 "permission": "everything"}))
+        perm = [c["sojourner_permission"] for c in chunks if c.get("sojourner_permission")]
+        self.assertEqual(perm[0]["tier"], "ask")
 
     def test_search_api_endpoints(self):
         from unittest import mock

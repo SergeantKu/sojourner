@@ -18,6 +18,7 @@
     top_p: 0.95,
     web_search: false,
     deep_think: false,
+    permission: 'ask',
   };
 
   const state = {
@@ -417,6 +418,7 @@
       stream: true,
       web_search: !!state.settings.web_search,
       deep_think: !!state.settings.deep_think,
+      permission: state.settings.permission || 'ask',
     };
     const t0 = performance.now();
     let lastRender = 0;
@@ -447,6 +449,9 @@
           let chunk;
           try { chunk = JSON.parse(data); } catch { continue; }
           if (chunk.error) throw new Error(chunk.error.message);
+          if (chunk.sojourner_permission) {
+            assistantMsg.permission = chunk.sojourner_permission.tier;
+          }
           if (chunk.sojourner_search) {
             const s = chunk.sojourner_search;
             assistantMsg.sources = s;
@@ -854,6 +859,15 @@
         <div class="field"><label>自定义 API 地址（含 /v1）</label><input id="setApiBase" placeholder="https://api.example.com/v1" value="${esc(s.api_base)}"></div>
         <div class="field"><label>API Key（仅保存在本浏览器，不写入服务器）</label>
           <input id="setApiKey" type="password" placeholder="sk-..." value="${esc(s.api_key)}"></div>
+        <div class="section-title">操作权限</div>
+        <div class="field"><label>AI 操作权限（参考 DeepSeek）</label>
+          <select id="setPermission">
+            <option value="full">完全操作 — AI 可直接操作桌面应用、网页与文件</option>
+            <option value="ask">需授权 — 每步写/命令/GUI 操作前先征求同意</option>
+            <option value="readonly">不允许 — 仅读取，禁止任何修改与操作</option>
+          </select>
+          <div class="hint">「完全操作」会直接驱动桌面应用与网页；真实 GUI 控制需安装并授权浏览器/电脑控制插件，否则相关操作会如实提示未启用。</div>
+        </div>
         <div class="section-title">生成参数</div>
         <div class="field"><label>系统提示词（留空则使用默认）</label><textarea id="setSystem">${esc(s.system_prompt)}</textarea></div>
         <div class="field-row">
@@ -871,12 +885,14 @@
           <input type="file" id="importFile" hidden accept=".json">
         </div>`;
       $('setBackend').value = s.backend;
+      $('setPermission').value = s.permission || 'ask';
       $('saveSettings').onclick = () => {
         Object.assign(state.settings, {
           backend: $('setBackend').value, model: $('setModel').value.trim() || DEFAULTS.model,
           local_url: $('setLocal').value.trim(), api_base: $('setApiBase').value.trim(),
           api_key: $('setApiKey').value.trim(), system_prompt: $('setSystem').value,
           temperature: Number($('setTemp').value), max_tokens: Number($('setMax').value),
+          permission: $('setPermission').value || 'ask',
         });
         saveSettings(); closeDrawer(); toast('设置已保存');
       };

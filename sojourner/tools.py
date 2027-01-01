@@ -34,6 +34,7 @@ class ToolContext:
     workspace: Path
     policy: Policy
     approve: Callable[[str], bool] | None = None  # resolves "ask" decisions
+    gui: Callable[[str, dict], ToolResult] | None = None  # browser/computer delegate
 
 
 def _truncate(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
@@ -131,6 +132,70 @@ def _finish(ctx: ToolContext, summary: str = "") -> ToolResult:  # handled by th
 
 
 # --------------------------------------------------------------------------
+# GUI / browser control (DeepSeek-style "operate desktop apps & web pages")
+#
+# These handlers delegate to the installed browser-use / computer-use
+# connectors when present. Without them they return an honest "capability
+# not enabled" result rather than silently pretending to act. The permission
+# gate in permissions.py still controls whether the model may even request
+# these actions (full / ask / readonly).
+# --------------------------------------------------------------------------
+
+def _gui_unavailable(verb: str) -> ToolResult:
+    return ToolResult(False, (
+        f"GUI capability '{verb}' is not enabled in this environment. "
+        "Install and authorise the browser-use / computer-use connector "
+        "(Settings → Browser / Agent → Computer control) to let Sojourner "
+        "actually drive desktop apps and web pages."))
+
+
+def _gui_delegate(ctx: ToolContext, verb: str, args: dict) -> ToolResult:
+    delegate = getattr(ctx, "gui", None)
+    if delegate is None:
+        return _gui_unavailable(verb)
+    try:
+        return delegate(verb, args)
+    except Exception as exc:  # keep the agent loop alive
+        return ToolResult(False, f"{verb} failed: {type(exc).__name__}: {exc}")
+
+
+def _browser_open(ctx: ToolContext, url: str) -> ToolResult:
+    return _gui_delegate(ctx, "browser_open", {"url": url})
+
+
+def _browser_type(ctx: ToolContext, selector: str, text: str) -> ToolResult:
+    return _gui_delegate(ctx, "browser_type", {"selector": selector, "text": text})
+
+
+def _browser_click(ctx: ToolContext, selector: str) -> ToolResult:
+    return _gui_delegate(ctx, "browser_click", {"selector": selector})
+
+
+def _browser_screenshot(ctx: ToolContext) -> ToolResult:
+    return _gui_delegate(ctx, "browser_screenshot", {})
+
+
+def _computer_open_app(ctx: ToolContext, app: str) -> ToolResult:
+    return _gui_delegate(ctx, "computer_open_app", {"app": app})
+
+
+def _computer_click(ctx: ToolContext, x: int, y: int) -> ToolResult:
+    return _gui_delegate(ctx, "computer_click", {"x": x, "y": y})
+
+
+def _computer_type(ctx: ToolContext, text: str) -> ToolResult:
+    return _gui_delegate(ctx, "computer_type", {"text": text})
+
+
+def _computer_key(ctx: ToolContext, key: str) -> ToolResult:
+    return _gui_delegate(ctx, "computer_key", {"key": key})
+
+
+def _computer_screenshot(ctx: ToolContext) -> ToolResult:
+    return _gui_delegate(ctx, "computer_screenshot", {})
+
+
+# --------------------------------------------------------------------------
 # registry
 # --------------------------------------------------------------------------
 
@@ -188,6 +253,68 @@ TOOLS: dict[str, dict[str, Any]] = {
         }, ["summary"]),
         "handler": _finish,
     },
+    # --- GUI / browser control -------------------------------------------
+    "browser_open": {
+        "description": "Open a URL in a controlled browser (needs browser-use connector).",
+        "parameters": _params({
+            "url": {"type": "string", "description": "Full URL to open."},
+        }, ["url"]),
+        "handler": _browser_open,
+    },
+    "browser_type": {
+        "description": "Type text into an element on a controlled web page (needs browser-use connector).",
+        "parameters": _params({
+            "selector": {"type": "string", "description": "CSS selector of the target element."},
+            "text": {"type": "string", "description": "Text to type."},
+        }, ["selector", "text"]),
+        "handler": _browser_type,
+    },
+    "browser_click": {
+        "description": "Click an element on a controlled web page (needs browser-use connector).",
+        "parameters": _params({
+            "selector": {"type": "string", "description": "CSS selector of the element to click."},
+        }, ["selector"]),
+        "handler": _browser_click,
+    },
+    "browser_screenshot": {
+        "description": "Take a screenshot of the controlled browser viewport.",
+        "parameters": _params({}, []),
+        "handler": _browser_screenshot,
+    },
+    "computer_open_app": {
+        "description": "Open a desktop application by name (needs computer-use connector).",
+        "parameters": _params({
+            "app": {"type": "string", "description": "Application name, e.g. \"记事本\" or \"Calculator\"."},
+        }, ["app"]),
+        "handler": _computer_open_app,
+    },
+    "computer_click": {
+        "description": "Click at screen coordinates (needs computer-use connector).",
+        "parameters": _params({
+            "x": {"type": "integer", "description": "X pixel coordinate."},
+            "y": {"type": "integer", "description": "Y pixel coordinate."},
+        }, ["x", "y"]),
+        "handler": _computer_click,
+    },
+    "computer_type": {
+        "description": "Type text via the keyboard at the current focus (needs computer-use connector).",
+        "parameters": _params({
+            "text": {"type": "string", "description": "Text to type."},
+        }, ["text"]),
+        "handler": _computer_type,
+    },
+    "computer_key": {
+        "description": "Press a key or key combination (needs computer-use connector).",
+        "parameters": _params({
+            "key": {"type": "string", "description": "Key name, e.g. \"enter\", \"ctrl+c\"."},
+        }, ["key"]),
+        "handler": _computer_key,
+    },
+    "computer_screenshot": {
+        "description": "Capture the current desktop screen (needs computer-use connector).",
+        "parameters": _params({}, []),
+        "handler": _computer_screenshot,
+    },
 }
 
 
@@ -213,6 +340,7 @@ def execute(name: str, args: dict, ctx: ToolContext) -> ToolResult:
         prompt = f"approve {name}({json.dumps(args, ensure_ascii=False)[:300]})?"
         if not (ctx.approve and ctx.approve(prompt)):
             return ToolResult(False, f"DENIED [approval]: {decision.reason}; user did not approve")
+        ctx.policy.mark_approved(name, args)
     try:
         return spec["handler"](ctx, **args)
     except TypeError as exc:
