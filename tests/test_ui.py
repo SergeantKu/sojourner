@@ -56,5 +56,32 @@ class UITests(unittest.TestCase):
             thread.join(timeout=2)
 
 
+class StreamingTests(unittest.TestCase):
+    def test_stream_true_returns_openai_sse(self):
+        import json as _json
+        httpd = build_server(Stub(), model_name="sojourner-test", port=0)
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            body = _json.dumps({"model": "sojourner-test", "stream": True,
+                                "messages": [{"role": "user", "content": "hi"}]}).encode()
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions",
+                                         data=body, headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                self.assertIn("text/event-stream", resp.headers.get("Content-Type", ""))
+                raw = resp.read().decode("utf-8")
+            events = [l[5:].strip() for l in raw.splitlines() if l.startswith("data:")]
+            self.assertEqual(events[-1], "[DONE]")
+            chunks = [_json.loads(e) for e in events[:-1]]
+            text = "".join(c["choices"][0]["delta"].get("content") or "" for c in chunks)
+            self.assertEqual(text, "ok")
+            self.assertEqual(chunks[-1]["choices"][0]["finish_reason"], "stop")
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            thread.join(timeout=2)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

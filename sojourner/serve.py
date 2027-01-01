@@ -14,7 +14,7 @@ Endpoints:
   GET  /                local chat UI (self-contained HTML, no external requests)
   GET  /health
   GET  /v1/models
-  POST /v1/chat/completions   (stream=false only; tool calls returned in OpenAI format)
+  POST /v1/chat/completions   (stream=true SSE or stream=false; tool calls in OpenAI format)
 """
 
 from __future__ import annotations
@@ -165,8 +165,6 @@ class SojournerHandler(BaseHTTPRequestHandler):
             messages = payload.get("messages")
             if not isinstance(messages, list) or not messages:
                 raise ValueError("messages must be a non-empty list")
-            if payload.get("stream"):
-                raise ValueError("stream=true is not supported; use stream=false")
         except Exception as exc:
             self._error(400, str(exc))
             return
@@ -175,7 +173,35 @@ class SojournerHandler(BaseHTTPRequestHandler):
         except Exception as exc:  # keep the server alive on model errors
             self._error(500, f"model error: {exc}", "server_error")
             return
-        self._send_json(200, make_completion(response, str(payload.get("model") or self.model_name)))
+        completion = make_completion(response, str(payload.get("model") or self.model_name))
+        if payload.get("stream"):
+            self._send_stream(completion)
+            return
+        self._send_json(200, completion)
+
+    def _send_stream(self, completion: dict) -> None:
+        """Emit an OpenAI-compatible SSE stream (stream=true)."""
+        choice = (completion.get("choices") or [{}])[0]
+        text = (choice.get("message") or {}).get("content") or ""
+        base = {k: completion[k] for k in ("id", "created", "model") if k in completion}
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        def emit(obj: dict) -> None:
+            self.wfile.write(f"data: {json.dumps(obj, ensure_ascii=False)}\n\n".encode("utf-8"))
+            self.wfile.flush()
+
+        for i in range(0, len(text), 12):
+            emit({**base, "object": "chat.completion.chunk",
+                  "choices": [{"index": 0, "delta": {"content": text[i:i + 12]},
+                               "finish_reason": None}]})
+        emit({**base, "object": "chat.completion.chunk",
+              "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
 
 
 def make_handler(llm, model_name: str = "sojourner-1.5b", api_key: str | None = None):

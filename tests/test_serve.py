@@ -111,9 +111,22 @@ class ServeTests(unittest.TestCase):
         self.start(LLMResponse(content="ok"))
         self.assertEqual(self.request("POST", "/v1/chat/completions", {})[0], 400)
         self.assertEqual(self.request("POST", "/v1/chat/completions", {"messages": []})[0], 400)
-        self.assertEqual(self.request("POST", "/v1/chat/completions", {
-            "messages": [{"role": "user", "content": "hi"}], "stream": True})[0], 400)
         self.assertEqual(self.request("GET", "/nope")[0], 404)
+
+    def test_stream_true_returns_sse(self):
+        self.start(LLMResponse(content="hello stream"))
+        body = json.dumps({"messages": [{"role": "user", "content": "hi"}], "stream": True}).encode()
+        req = urllib.request.Request(self.base + "/v1/chat/completions", data=body,
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            self.assertIn("text/event-stream", resp.headers.get("Content-Type", ""))
+            raw = resp.read().decode("utf-8")
+        events = [l[5:].strip() for l in raw.splitlines() if l.startswith("data:")]
+        self.assertEqual(events[-1], "[DONE]")
+        chunks = [json.loads(e) for e in events[:-1]]
+        self.assertEqual("".join(c["choices"][0]["delta"].get("content") or "" for c in chunks),
+                         "hello stream")
+        self.assertEqual(chunks[-1]["choices"][0]["finish_reason"], "stop")
 
     def test_make_completion_with_and_without_calls(self):
         plain = make_completion(LLMResponse(content=""), "m")

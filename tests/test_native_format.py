@@ -61,6 +61,17 @@ class NativeFormatTests(unittest.TestCase):
         self.assertEqual(content, "Just a reply.")
         self.assertEqual(calls, [])
 
+    def test_parse_strips_role_artifacts(self):
+        content, calls = parse_assistant_text(
+            "<\uff5catri>我是 Sojourner，本地 AI 助手。<\uff5catri>")
+        self.assertEqual(content, "我是 Sojourner，本地 AI 助手。")
+        self.assertEqual(calls, [])
+
+    def test_parse_keeps_text_around_malformed_artifact(self):
+        content, calls = parse_assistant_text("<\uff5cAssistant\uff5c>你好")
+        self.assertEqual(content, "你好")
+        self.assertEqual(calls, [])
+
     def test_round_trip_render_then_parse(self):
         messages = [
             {"role": "system", "content": "sys"},

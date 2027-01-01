@@ -35,7 +35,8 @@ def pick_best(responses: list[LLMResponse]) -> LLMResponse:
 class LocalHFLLM(ChatModel):
     def __init__(self, model_path: str, max_new_tokens: int = 512, dtype: str | None = None,
                  samples: int = 1, temperature: float = 0.7, seed: int | None = 42,
-                 device: str = "cuda"):
+                 device: str = "cuda", repetition_penalty: float = 1.15,
+                 no_repeat_ngram_size: int = 6):
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -46,6 +47,8 @@ class LocalHFLLM(ChatModel):
         self.temperature = float(temperature)
         self.seed = seed
         self.device = device
+        self.repetition_penalty = float(repetition_penalty)
+        self.no_repeat_ngram_size = int(no_repeat_ngram_size)
         if device == "cpu":
             torch_dtype = torch.float32 if dtype is None else getattr(torch, dtype)
             device_map = {"": "cpu"}
@@ -71,6 +74,10 @@ class LocalHFLLM(ChatModel):
             "do_sample": sampling,
             "eos_token_id": self.eos_ids,
             "pad_token_id": self.pad_id,
+            # small fine-tuned models loop without these; 1.15/6 keeps tool
+            # call JSON intact while breaking "复读机" repetition
+            "repetition_penalty": self.repetition_penalty,
+            "no_repeat_ngram_size": self.no_repeat_ngram_size,
         }
         if sampling:
             kwargs["temperature"] = self.temperature

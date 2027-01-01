@@ -37,6 +37,11 @@ _CALL_RE = re.compile(
     re.S,
 )
 
+# Imitated chat-template role markers (fullwidth-bar angle tokens) that leak
+# into generated text; only well-formed ones are stripped so real content
+# (which never contains these tokens) is never eaten by a malformed artifact.
+_ROLE_ARTIFACT_RE = re.compile(r"<\uff5c[^<>]{0,48}?>")
+
 
 def render_segments(messages: list[dict]) -> list[tuple[str, bool]]:
     """Render as ``(text, trainable)`` segments; only assistant turns are trainable.
@@ -94,7 +99,10 @@ def parse_assistant_text(text: str) -> tuple[str, list[ToolCall]]:
     text = text.split(EOS)[0]
     marker = text.find(TOOL_CALLS_BEGIN)
     head = text[:marker] if marker != -1 else text
-    head = head.replace("<think>", "").replace("</think>", "").strip()
+    head = head.replace("<think>", "").replace("</think>", "")
+    # strip chat-template role artifacts the model sometimes imitates
+    # (e.g. "<｜Assistant｜>", "<｜en｜Sojourner｜<｜ja｜>")
+    head = _ROLE_ARTIFACT_RE.sub("", head).strip()
     calls: list[ToolCall] = []
     for match in _CALL_RE.finditer(text):
         name, raw = match.group(1), match.group(2).strip()

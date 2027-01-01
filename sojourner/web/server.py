@@ -77,6 +77,13 @@ DEFAULT_API_KEY = os.environ.get("SOJOURNER_API_KEY", "")
 DEFAULT_MODEL = os.environ.get("SOJOURNER_MODEL", "sojourner-1.5b")
 DEFAULT_BACKEND = os.environ.get("SOJOURNER_BACKEND", "auto")
 
+# Plain-chat prompt: keeps small chat models answering in prose instead of
+# jumping straight into agent tool calls (which would render as empty text).
+CHAT_SYSTEM_PROMPT = (
+    "You are Sojourner, a helpful local AI assistant. "
+    "Reply directly and concisely in the user's language."
+)
+
 # Mirrors the training-time system prompt in sojourner/agent.py so local
 # checkpoints stay in distribution when called from the web UI.
 TRAINING_SYSTEM_PROMPT = (
@@ -449,7 +456,14 @@ def iter_chat_chunks(payload: dict, resolved=None):
     if settings.get("system_prompt"):
         upstream["messages"] = [{"role": "system", "content": settings["system_prompt"]}, *messages]
     elif backend == "local":
-        upstream["messages"] = [{"role": "system", "content": TRAINING_SYSTEM_PROMPT}, *messages]
+        # The agent prompt makes small checkpoints emit tool calls even for
+        # plain questions, which renders as empty chat bubbles; only use it
+        # when the user actually enabled tools.
+        system = TRAINING_SYSTEM_PROMPT if settings.get("tools") else CHAT_SYSTEM_PROMPT
+        upstream["messages"] = [{"role": "system", "content": system}, *messages]
+        # The local engine generates the whole reply before responding, so
+        # streaming gains nothing — and JSON keeps tool calls renderable.
+        upstream["stream"] = False
     if settings.get("top_p") is not None:
         upstream["top_p"] = settings["top_p"]
     if settings.get("tools"):
@@ -490,6 +504,10 @@ def iter_chat_chunks(payload: dict, resolved=None):
     except Exception:
         yield {"error": {"message": "上游返回了非 OpenAI 格式响应"}}
         return
+    if not text and tool_calls:
+        names = ", ".join(((tc.get("function") or {}).get("name") or "?") for tc in tool_calls)
+        text = (f"（模型发起了工具调用：{names}。普通聊天建议直接提问；"
+                f"如需执行 Agent 任务，请在「设置」中启用工具。）")
     for i in range(0, len(text), 12):
         yield {"choices": [{"delta": {"content": text[i:i + 12]}}], "sojourner_backend": backend}
     if tool_calls:
