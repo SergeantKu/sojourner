@@ -13,3 +13,4 @@ eval_runs*/
 *_log.txt
 selfplay_runs/
 evolution/
+*.miora
