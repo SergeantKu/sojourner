@@ -1,0 +1,576 @@
+"""Environment-verified self-evolution for Sojourner.
+
+The loop never calls an external model or a paid API. Its only source of truth
+is the executable environment: a synthesised task comes with an oracle tool
+trajectory and machine-checkable checks, and the trajectory is *replayed*
+through the real tool executor before it is allowed into the training set.
+
+One cycle:
+
+  1. synthesise       deterministic, parameterised tasks (no model involved)
+  2. verify           replay oracle actions, run artifact/command checks
+  3. accumulate      append only verified transcripts to the auto SFT pool
+  4. optionally      collect real self-play rollouts from the current best model
+  5. train            LoRA SFT on seed SFT + auto SFT -> candidate merged model
+  6. evaluate         held-out seed tasks with the *same* verifier
+  7. gate             promote the candidate only if it beats the best score,
+                     otherwise roll back (the best pointer is never moved)
+
+State is a small JSON file plus an append-only JSONL history, so every cycle is
+auditable and restartable. ``--dry-run`` runs steps 1-3 (CPU only, seconds),
+which makes the whole data engine reproducible without a GPU.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import random
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .agent import SYSTEM_PROMPT
+from .checks import run_checks, summarize
+from .permissions import Policy
+from .tools import ToolContext, execute
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+# --------------------------------------------------------------------------
+# 1. deterministic task synthesis
+# --------------------------------------------------------------------------
+
+@dataclass
+class TaskSpec:
+    id: str
+    task: str
+    checks: list[dict]
+    actions: list[list[tuple[str, dict]]]  # groups = assistant turns
+
+    def as_dict(self) -> dict:
+        return {"id": self.id, "task": self.task, "checks": self.checks,
+               "actions": [[[name, args] for name, args in group] for group in self.actions]}
+
+
+def _file_check(path: str) -> dict:
+    return {"type": "file_exists", "path": path}
+
+
+def _cmd_check(command: str, expect: str | None = None) -> dict:
+    check: dict = {"type": "cmd", "command": command, "expect_exit": 0}
+    if expect is not None:
+        check["expect_substring"] = expect
+    return check
+
+
+def _cli_spec(rng: random.Random, tag: str) -> TaskSpec:
+    stem = f"scale_{tag}"
+    factor, offset, arg = rng.randint(2, 9), rng.randint(1, 15), rng.randint(2, 20)
+    expected = arg * factor + offset
+    code = ("import sys\n\n"
+            f"def transform(n):\n    return n * {factor} + {offset}\n\n"
+            "if __name__ == '__main__':\n"
+            "    print(transform(int(sys.argv[1])))\n")
+    task = (f"Create {stem}.py that reads an integer from argv[1] and prints "
+            f"{factor} times it plus {offset}. Then run it with {arg}.")
+    return TaskSpec(
+        id=f"cli_{tag}", task=task,
+        checks=[_file_check(f"{stem}.py"), _cmd_check(f"python {stem}.py {arg}", str(expected))],
+        actions=[
+            [("list_dir", {"path": "."})],
+            [("write_file", {"path": f"{stem}.py", "content": code})],
+            [("run_shell", {"command": f"python {stem}.py {arg}"})],
+            [("finish", {"summary": f"Created {stem}.py and verified it prints {expected}."})],
+        ])
+
+
+def _unittest_spec(rng: random.Random, tag: str) -> TaskSpec:
+    stem = f"ops_{tag}"
+    factor, offset = rng.randint(2, 7), rng.randint(1, 9)
+    a, b = rng.randint(1, 12), rng.randint(13, 30)
+    code = f"def transform(n):\n    return n * {factor} + {offset}\n"
+    tests = (f"import unittest\nfrom {stem} import transform\n\n\n"
+             f"class TransformTest(unittest.TestCase):\n"
+             f"    def test_values(self):\n"
+             f"        self.assertEqual(transform({a}), {a * factor + offset})\n"
+             f"        self.assertEqual(transform({b}), {b * factor + offset})\n"
+             f"        self.assertEqual(transform(0), {offset})\n\n\n"
+             "if __name__ == '__main__':\n    unittest.main()\n")
+    task = (f"Create {stem}.py with transform(n) returning {factor} times n plus {offset}, "
+            f"and test_{stem}.py using unittest with assertEqual. "
+            f"Run the tests with python -m unittest test_{stem}.")
+    return TaskSpec(
+        id=f"unittest_{tag}", task=task,
+        checks=[_file_check(f"{stem}.py"), _file_check(f"test_{stem}.py"),
+                _cmd_check(f"python -m unittest test_{stem}", "OK")],
+        actions=[
+            [("list_dir", {"path": "."})],
+            [("write_file", {"path": f"{stem}.py", "content": code}),
+             ("write_file", {"path": f"test_{stem}.py", "content": tests})],
+            [("run_shell", {"command": f"python -m unittest test_{stem}"})],
+            [("finish", {"summary": f"Created {stem}.py and test_{stem}.py; unittest passed."})],
+        ])
+
+
+def _data_spec(rng: random.Random, tag: str) -> TaskSpec:
+    stem = f"tally_{tag}"
+    numbers = [rng.randint(1, 20) for _ in range(rng.randint(4, 7))]
+    data_name = f"{stem}.txt"
+    data = "\n".join(str(n) for n in numbers) + "\n"
+    script = ("import sys\n\n"
+              "def main():\n"
+              "    path = sys.argv[1]\n"
+              "    with open(path, encoding='utf-8') as handle:\n"
+              "        values = [int(line) for line in handle if line.strip()]\n"
+              "    print(len(values), sum(values))\n\n"
+              "if __name__ == '__main__':\n    main()\n")
+    task = (f"Create {data_name} containing one integer per line, and {stem}.py that "
+            f"prints the count and the sum of the integers in the file named by argv[1]. "
+            f"Then run python {stem}.py {data_name}.")
+    return TaskSpec(
+        id=f"data_{tag}", task=task,
+        checks=[_file_check(data_name), _file_check(f"{stem}.py"),
+                _cmd_check(f"python {stem}.py {data_name}", f"{len(numbers)} {sum(numbers)}")],
+        actions=[
+            [("list_dir", {"path": "."})],
+            [("write_file", {"path": data_name, "content": data}),
+             ("write_file", {"path": f"{stem}.py", "content": script})],
+            [("run_shell", {"command": f"python {stem}.py {data_name}"})],
+            [("finish", {"summary": f"Wrote {data_name} and {stem}.py; verified count and sum."})],
+        ])
+
+
+_BUILDERS = (_cli_spec, _unittest_spec, _data_spec)
+
+
+def generate_specs(seed: int, count: int, tag_prefix: str = "c") -> list[TaskSpec]:
+    """Deterministic, parameterised tasks; the same seed always yields the same specs."""
+    rng = random.Random(seed)
+    specs: list[TaskSpec] = []
+    for index in range(max(0, count)):
+        builder = _BUILDERS[index % len(_BUILDERS)]
+        tag = f"{tag_prefix}{seed}x{index}"
+        specs.append(builder(rng, tag))
+    return specs
+
+
+# --------------------------------------------------------------------------
+# 2. verification by replaying actions through the real tool executor
+# --------------------------------------------------------------------------
+
+def replay_spec(spec: TaskSpec, workspace: Path) -> tuple[list[dict], dict]:
+    """Replay the oracle actions and return (SFT transcript, verification report)."""
+    workspace = Path(workspace)
+    workspace.mkdir(parents=True, exist_ok=True)
+    ctx = ToolContext(workspace, Policy(workspace, "auto"))
+    messages: list[dict] = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": spec.task},
+    ]
+    tool_ok = True
+    for group in spec.actions:
+        calls = [{"id": f"call_{i}", "type": "function",
+                 "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}}
+                for i, (name, args) in enumerate(group, 1)]
+        messages.append({"role": "assistant", "content": "", "tool_calls": calls})
+        for call, (name, args) in zip(calls, group):
+            if name == "finish":
+                content = json.dumps({"ok": True, "output": str(args.get("summary", ""))},
+                                    ensure_ascii=False)
+            else:
+                result = execute(name, args, ctx)
+                content = result.as_text()
+                if not result.ok:
+                    tool_ok = False
+            messages.append({"role": "tool", "tool_call_id": call["id"],
+                             "name": name, "content": content})
+    report = {"tool_ok": tool_ok, "checks": summarize(run_checks(workspace, spec.checks))}
+    return messages, report
+
+
+def transcript_key(messages: list[dict]) -> str:
+    """Hash the *trainable* content (system/user task + assistant turns).
+
+    Tool results are non-trainable under --assistant-only and can contain
+    environment noise (directory listings, absolute paths, timings). Hashing
+    only the prompt + assistant actions means a replay of the same task is
+    recognised as the same example even if the workspace was not pristine.
+    """
+    parts = [json.dumps(m, ensure_ascii=False, sort_keys=True)
+             for m in messages if m.get("role") in ("system", "user", "assistant")]
+    return hashlib.sha256("\x00".join(parts).encode("utf-8")).hexdigest()
+
+
+def verify_specs(specs: list[TaskSpec], workdir: Path) -> tuple[list[dict], list[dict]]:
+    """Return (verified SFT records, per-task reports), always in a fresh tree."""
+    # A pristine tree per call keeps the first list_dir output deterministic.
+    workdir = Path(workdir) / f"run_{time.time_ns()}"
+    workdir.mkdir(parents=True, exist_ok=True)
+    records: list[dict] = []
+    reports: list[dict] = []
+    for spec in specs:
+        messages, report = replay_spec(spec, workdir / spec.id / "ws")
+        passed = report["tool_ok"] and report["checks"]["ok"]
+        entry = {"id": spec.id, "passed": passed, **report}
+        if passed:
+            records.append({"messages": messages, "meta": {
+                "source": "synthesis", "id": spec.id, "key": transcript_key(messages)}})
+        else:
+            entry["reason"] = ("tool call failed" if not report["tool_ok"]
+                              else "checks did not pass")
+        reports.append(entry)
+    return records, reports
+
+
+# --------------------------------------------------------------------------
+# 3. SFT pool accumulation (deterministic dedup)
+# --------------------------------------------------------------------------
+
+def read_jsonl(path: Path) -> list[dict]:
+    path = Path(path)
+    if not path.is_file():
+        return []
+    records = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            records.append(json.loads(line))
+    return records
+
+
+def record_key(record: dict) -> str:
+    if record.get("messages"):
+        return transcript_key(record["messages"])
+    return hashlib.sha256(str(record.get("text", "")).encode("utf-8")).hexdigest()
+
+
+def append_verified(path: Path, records: list[dict]) -> int:
+    """Append non-duplicate verified records; return the number newly written."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    existing = {record_key(r) for r in read_jsonl(path)}
+    fresh = [r for r in records if record_key(r) not in existing]
+    if fresh:
+        with path.open("a", encoding="utf-8") as sink:
+            for record in fresh:
+                sink.write(json.dumps({"messages": record["messages"]}, ensure_ascii=False) + "\n")
+    return len(fresh)
+
+
+def build_dataset(seed_path: Path, auto_path: Path, out_path: Path) -> dict:
+    """Merge seed SFT + auto SFT into one deduplicated jsonl for this cycle."""
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    seen: set[str] = set()
+    kept: list[dict] = []
+    duplicates = 0
+    for source in (Path(seed_path), Path(auto_path)):
+        for record in read_jsonl(source):
+            key = record_key(record)
+            if key in seen:
+                duplicates += 1
+                continue
+            seen.add(key)
+            kept.append({"messages": record["messages"]} if record.get("messages")
+                        else {"text": record.get("text", "")})
+    with out_path.open("w", encoding="utf-8") as sink:
+        for record in kept:
+            sink.write(json.dumps(record, ensure_ascii=False) + "\n")
+    return {"examples": len(kept), "duplicates": duplicates, "out": str(out_path)}
+
+
+# --------------------------------------------------------------------------
+# 4. promotion gate and persistent state
+# --------------------------------------------------------------------------
+
+def normalise_metrics(raw: dict | None) -> dict:
+    raw = raw or {}
+    total = max(1, int(raw.get("total", 1)))
+    passed = int(raw.get("passed", 0))
+    completed = int(raw.get("completed", raw.get("passed", 0)))
+    return {"passed": passed, "completed": completed, "total": total,
+            "pass_rate": passed / total, "completion_rate": completed / total,
+            "best_eval_loss": raw.get("best_eval_loss")}
+
+
+def quality(metrics: dict | None) -> tuple[float, float, float | None]:
+    m = normalise_metrics(metrics)
+    loss = m["best_eval_loss"]
+    # None means "not measured": it must not win or lose a loss tiebreak.
+    loss_score = -float(loss) if isinstance(loss, (int, float)) else None
+    return (m["pass_rate"], m["completion_rate"], loss_score)
+
+
+def should_promote(best: dict | None, candidate: dict, min_delta: float = 0.0) -> tuple[bool, str]:
+    """Promote only on a strict improvement, with eval-loss as the final tiebreak.
+
+    Without a measured baseline, a candidate that passed zero held-out tasks is
+    never promoted: "completed the loop" alone is not evidence of improvement.
+    """
+    if best is None and candidate.get("passed", 0) == 0:
+        return False, ("no baseline measurement and zero verified passes; "
+                       "keeping the previous model (use --eval-baseline to measure it)")
+    b, c = quality(best), quality(candidate)
+    if c[0] > b[0] + min_delta + 1e-12:
+        return True, f"pass rate {b[0]:.3f} -> {c[0]:.3f}"
+    if abs(c[0] - b[0]) < 1e-12 and c[1] > b[1] + 1e-12:
+        return True, f"same pass rate, completion {b[1]:.3f} -> {c[1]:.3f}"
+    if (c[:2] == b[:2] and c[2] is not None and b[2] is not None
+            and c[2] > b[2] + 1e-12):
+        return True, f"same task score, eval loss improved ({-b[2]:.4f} -> {-c[2]:.4f})"
+    return False, f"no improvement over best (pass {b[0]:.3f}, completion {b[1]:.3f})"
+
+
+def default_state(best_model: str) -> dict:
+    return {"version": 1, "cycles": 0, "best": None, "best_model": best_model,
+            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+
+
+def load_state(path: Path, best_model: str) -> dict:
+    path = Path(path)
+    if not path.is_file():
+        return default_state(best_model)
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return default_state(best_model)
+    state.setdefault("best_model", best_model)
+    state.setdefault("best", None)
+    state.setdefault("cycles", 0)
+    return state
+
+
+def save_state(path: Path, state: dict) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    state["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def append_history(path: Path, entry: dict) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as sink:
+        sink.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+# --------------------------------------------------------------------------
+# 5. the full cycle
+# --------------------------------------------------------------------------
+
+@dataclass
+class EvolutionConfig:
+    root: Path = ROOT
+    cycles: int = 1
+    dry_run: bool = False
+    per_cycle: int = 6
+    seed: int = 42
+    base_model: str = "models/DeepSeek-R1-Distill-Qwen-1.5B"
+    seed_sft: str = "data/sft.jsonl"
+    auto_sft: str = "data/auto_sft.jsonl"
+    state_dir: str = "evolution"
+    best_model: str = "checkpoints/sojourner-lora-merged"
+    epochs: float = 2.0
+    max_steps: int = -1
+    lr: float = 1.5e-4
+    max_len: int = 1024          # 6 GB Pascal cards OOM above ~1024 tokens
+    grad_accum: int = 2
+    eval_limit: int = 4
+    eval_max_steps: int = 8
+    samples: int = 1
+    device: str = "cuda"
+    self_play: bool = False
+    self_play_attempts: int = 1
+    eval_baseline: bool = False
+    min_delta: float = 0.0
+    quiet: bool = False
+    log: list[str] = field(default_factory=list)
+
+    def path(self, value: str) -> Path:
+        p = Path(value)
+        return p if p.is_absolute() else self.root / p
+
+
+def _log(config: EvolutionConfig, message: str) -> None:
+    config.log.append(message)
+    if not config.quiet:
+        print(f"[evolve] {message}", flush=True)
+
+
+def _run(config: EvolutionConfig, cmd: list[str], log_path: Path) -> subprocess.CompletedProcess:
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    _log(config, "$ " + " ".join(str(part) for part in cmd))
+    proc = subprocess.run([str(part) for part in cmd], cwd=str(config.root),
+                          capture_output=True, text=True, encoding="utf-8", errors="replace")
+    log_path.write_text((proc.stdout or "") + (proc.stderr or ""), encoding="utf-8")
+    if proc.returncode != 0 and not config.quiet:
+        tail = "\n".join((proc.stdout or "").splitlines()[-12:])
+        print(tail, flush=True)
+    return proc
+
+
+def _collect_self_play(config: EvolutionConfig, cycle_dir: Path, model: str) -> None:
+    """Append verified real rollouts from the current best model to the auto SFT pool."""
+    cmd = [sys.executable, "train/self_play.py", "--local-model", str(config.path(model)),
+           "--attempts", str(config.self_play_attempts), "--samples", str(config.samples),
+           "--out", str(config.path(config.auto_sft)), "--append",
+           "--workdir", str(cycle_dir / "selfplay_runs")]
+    _run(config, cmd, cycle_dir / "self_play.log")
+
+
+def _train_candidate(config: EvolutionConfig, cycle_dir: Path, data_path: Path) -> tuple[Path | None, dict]:
+    output = cycle_dir / "lora"
+    cmd = [sys.executable, "train/train_lora.py",
+           "--base", config.base_model, "--data", str(data_path), "--output", str(output),
+           "--epochs", str(config.epochs), "--max-steps", str(config.max_steps),
+           "--lr", str(config.lr), "--max-len", str(config.max_len),
+           "--grad-accum", str(config.grad_accum),
+           "--val-ratio", "0.15", "--assistant-only", "--merge",
+           "--early-stop-patience", "2", "--seed", str(config.seed)]
+    proc = _run(config, cmd, cycle_dir / "train.log")
+    summary_path = output / "training_summary.json"
+    summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.is_file() else {}
+    merged = output.with_name(output.name + "-merged")
+    if proc.returncode != 0 or not (merged / "config.json").is_file():
+        _log(config, f"training failed (exit {proc.returncode}); see {cycle_dir / 'train.log'}")
+        return None, summary
+    return merged, summary
+
+
+def _evaluate_candidate(config: EvolutionConfig, cycle_dir: Path, model: Path) -> dict | None:
+    workdir = cycle_dir / "eval_runs"
+    cmd = [sys.executable, "train/eval_agent.py", "--local-model", str(model),
+           "--limit", str(config.eval_limit), "--max-steps", str(config.eval_max_steps),
+           "--samples", str(config.samples), "--device", config.device,
+           "--workdir", str(workdir)]
+    _run(config, cmd, cycle_dir / "eval.log")
+    reports = sorted(workdir.glob("*/report.json"))
+    if not reports:
+        _log(config, "evaluation produced no report.json")
+        return None
+    raw = json.loads(reports[-1].read_text(encoding="utf-8"))
+    metrics = normalise_metrics(raw)
+    metrics["model"] = raw.get("model")
+    metrics["report"] = str(reports[-1])
+    return metrics
+
+
+def run_cycle(config: EvolutionConfig, cycle: int, state: dict) -> dict:
+    """Run one evolution cycle and return its history entry."""
+    state_dir = config.path(config.state_dir)
+    cycle_dir = state_dir / f"cycle_{cycle:03d}"
+    cycle_dir.mkdir(parents=True, exist_ok=True)
+    tag_seed = config.seed + cycle * 997
+    entry: dict = {"cycle": cycle, "mode": "verify-only" if config.dry_run else "full",
+                   "seed": tag_seed, "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                   "dir": str(cycle_dir)}
+
+    specs = generate_specs(tag_seed, config.per_cycle, tag_prefix=f"c{cycle}_")
+    records, reports = verify_specs(specs, cycle_dir / "synthesis")
+    new = append_verified(config.path(config.auto_sft), records)
+    entry["synthesis"] = {"generated": len(specs), "verified": len(records),
+                          "new_examples": new, "reports": reports}
+    (cycle_dir / "synthesis.json").write_text(
+        json.dumps(entry["synthesis"], ensure_ascii=False, indent=2), encoding="utf-8")
+    _log(config, f"cycle {cycle}: verified {len(records)}/{len(specs)} synthesised tasks, "
+                 f"{new} new SFT examples")
+
+    dataset = build_dataset(config.path(config.seed_sft), config.path(config.auto_sft),
+                            cycle_dir / "sft.jsonl")
+    entry["dataset"] = dataset
+    _log(config, f"dataset: {dataset['examples']} examples ({dataset['duplicates']} duplicates dropped)")
+
+    if config.dry_run:
+        entry["decision"] = {"promoted": False, "reason": "dry-run: no training or evaluation"}
+        entry["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        append_history(state_dir / "history.jsonl", entry)
+        return entry
+
+    if config.self_play:
+        _collect_self_play(config, cycle_dir, state["best_model"])
+        dataset = build_dataset(config.path(config.seed_sft), config.path(config.auto_sft),
+                                cycle_dir / "sft.jsonl")
+        entry["dataset"] = dataset
+
+    merged, summary = _train_candidate(config, cycle_dir, Path(dataset["out"]))
+    entry["training"] = summary
+    if merged is None:
+        entry["decision"] = {"promoted": False, "reason": "training failed"}
+        entry["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        append_history(state_dir / "history.jsonl", entry)
+        return entry
+
+    metrics = _evaluate_candidate(config, cycle_dir, merged)
+    entry["evaluation"] = metrics
+    if metrics is None:
+        entry["decision"] = {"promoted": False, "reason": "evaluation failed"}
+        entry["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        append_history(state_dir / "history.jsonl", entry)
+        return entry
+    if summary.get("best_eval_loss") is not None:
+        metrics["best_eval_loss"] = summary["best_eval_loss"]
+
+    promoted, reason = should_promote(state.get("best"), metrics, config.min_delta)
+    entry["decision"] = {"promoted": promoted, "reason": reason,
+                         "previous_best": state.get("best")}
+    if promoted:
+        state["best"] = {k: metrics[k] for k in ("passed", "completed", "total",
+                                                    "pass_rate", "completion_rate", "best_eval_loss")}
+        try:
+            state["best_model"] = merged.relative_to(config.root).as_posix()
+        except ValueError:
+            state["best_model"] = merged.as_posix()
+        state["best_cycle"] = cycle
+    state["cycles"] = cycle
+    save_state(state_dir / "state.json", state)
+    _log(config, f"eval passed {metrics['passed']}/{metrics['total']} "
+                 f"(completed {metrics['completed']}); promote={promoted}: {reason}")
+    entry["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    append_history(state_dir / "history.jsonl", entry)
+    return entry
+
+
+def _measure_baseline(config: EvolutionConfig, state_dir: Path, state: dict) -> None:
+    """Evaluate the current best model once so promotion compares like with like."""
+    if state.get("best") is not None:
+        return
+    model = config.path(state["best_model"])
+    if not (model / "config.json").is_file():
+        _log(config, f"baseline model missing, skipping baseline eval: {model}")
+        return
+    _log(config, f"measuring baseline on the same held-out subset: {model}")
+    metrics = _evaluate_candidate(config, state_dir / "baseline", model)
+    if metrics is None:
+        return
+    state["best"] = {k: metrics[k] for k in ("passed", "completed", "total",
+                                              "pass_rate", "completion_rate", "best_eval_loss")}
+    state["baseline_model"] = state["best_model"]
+    save_state(state_dir / "state.json", state)
+    append_history(state_dir / "history.jsonl", {
+        "type": "baseline", "model": state["best_model"], "metrics": state["best"],
+        "finished": time.strftime("%Y-%m-%dT%H:%M:%S")})
+    _log(config, f"baseline: passed {metrics['passed']}/{metrics['total']}, "
+                 f"completed {metrics['completed']}/{metrics['total']}")
+
+
+def evolve(config: EvolutionConfig) -> list[dict]:
+    state_dir = config.path(config.state_dir)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    state = load_state(state_dir / "state.json", config.best_model)
+    # best_model is stored relative to the project root so the state file stays portable.
+    if config.eval_baseline and not config.dry_run:
+        _measure_baseline(config, state_dir, state)
+    start = state.get("cycles", 0)
+    entries = []
+    for cycle in range(start + 1, start + config.cycles + 1):
+        entries.append(run_cycle(config, cycle, state))
+    if config.dry_run:
+        save_state(state_dir / "state.json", state)
+    _log(config, f"done: {len(entries)} cycle(s), state -> {state_dir / 'state.json'}, "
+                 f"best model -> {state['best_model']}")
+    return entries

@@ -69,12 +69,25 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     from .local_hf import LocalHFLLM
     from .serve import build_server
 
-    llm = LocalHFLLM(args.local_model, max_new_tokens=args.max_new_tokens,
+    model_path = Path(args.local_model)
+    if not model_path.is_absolute():
+        model_path = Path(__file__).resolve().parents[1] / model_path
+    if not (model_path / "config.json").is_file():
+        print(f"local model not found: {model_path}")
+        print("Train first (see README) or pass --local-model <merged checkpoint>.")
+        return 1
+    llm = LocalHFLLM(str(model_path), max_new_tokens=args.max_new_tokens,
                      samples=args.samples, temperature=args.temperature, device=args.device)
     httpd = build_server(llm, model_name=args.model_name, host=args.host, port=args.port,
                          api_key=args.api_key)
-    print(f"Sojourner local server: http://{args.host}:{args.port}/v1  (model={args.model_name}, device={args.device})")
+    url = f"http://127.0.0.1:{args.port}/"
+    print(f"Sojourner local server: {url}  (model={args.model_name}, device={args.device})")
     print("OpenAI-compatible endpoints: GET /v1/models, POST /v1/chat/completions (stream=false). Ctrl+C to stop.")
+    if getattr(args, "open", False):
+        import threading
+        import webbrowser
+        threading.Timer(1.2, lambda: webbrowser.open(url)).start()
+        print(f"opening {url} in your browser…")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
@@ -82,6 +95,24 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     finally:
         httpd.server_close()
     return 0
+
+
+def _cmd_evolve(args: argparse.Namespace) -> int:
+    from .evolution import EvolutionConfig, evolve
+
+    config = EvolutionConfig(
+        cycles=args.cycles, dry_run=args.dry_run, per_cycle=args.per_cycle, seed=args.seed,
+        base_model=args.base, seed_sft=args.seed_sft, auto_sft=args.auto_sft,
+        state_dir=args.state_dir, best_model=args.best_model,
+        epochs=args.epochs, max_steps=args.max_steps, lr=args.lr, max_len=args.max_len,
+        grad_accum=args.grad_accum, eval_limit=args.eval_limit,
+        eval_max_steps=args.eval_max_steps, samples=args.samples, device=args.device,
+        self_play=args.self_play, self_play_attempts=args.self_play_attempts,
+        eval_baseline=args.eval_baseline, min_delta=args.min_delta, quiet=args.quiet,
+    )
+    entries = evolve(config)
+    # --cycles 0 --eval-baseline is a valid baseline-only operation with no cycle entries.
+    return 0 if entries or (args.cycles == 0 and args.eval_baseline) else 1
 
 
 def _cmd_export(args: argparse.Namespace) -> int:
@@ -125,17 +156,57 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("-o", "--out", required=True)
     export.set_defaults(func=_cmd_export)
 
+    def add_serve_args(p: argparse.ArgumentParser, default_model: str | None) -> None:
+        p.add_argument("--local-model", default=default_model,
+                       required=default_model is None,
+                       help="path to a merged local checkpoint (fp16)")
+        p.add_argument("--model-name", default="sojourner-1.5b", help="model id reported by /v1/models")
+        p.add_argument("--host", default="127.0.0.1", help="bind address (default: localhost only)")
+        p.add_argument("--port", type=int, default=8765)
+        p.add_argument("--max-new-tokens", type=int, default=512)
+        p.add_argument("--samples", type=int, default=1, help="best-of-N candidates per reply (1 = greedy)")
+        p.add_argument("--temperature", type=float, default=0.7)
+        p.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
+        p.add_argument("--api-key", default=None, help="optional Bearer token clients must send")
+        p.add_argument("--open", action="store_true", help="open the local chat UI in a browser")
+
     serve = sub.add_parser("serve", help="serve a merged Sojourner model on a local OpenAI-compatible endpoint")
-    serve.add_argument("--local-model", required=True, help="path to a merged local checkpoint (fp16)")
-    serve.add_argument("--model-name", default="sojourner-1.5b", help="model id reported by /v1/models")
-    serve.add_argument("--host", default="127.0.0.1", help="bind address (default: localhost only)")
-    serve.add_argument("--port", type=int, default=8765)
-    serve.add_argument("--max-new-tokens", type=int, default=512)
-    serve.add_argument("--samples", type=int, default=1, help="best-of-N candidates per reply (1 = greedy)")
-    serve.add_argument("--temperature", type=float, default=0.7)
-    serve.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
-    serve.add_argument("--api-key", default=None, help="optional Bearer token clients must send")
+    add_serve_args(serve, None)
     serve.set_defaults(func=_cmd_serve)
+
+    launch = sub.add_parser("launch", help="one-command desktop launch: local model + chat UI in a browser")
+    add_serve_args(launch, "checkpoints/sojourner-lora-merged")
+    launch.set_defaults(func=_cmd_serve, open=True)
+
+    evolve = sub.add_parser("evolve", help="run environment-verified self-evolution cycles")
+    evolve.add_argument("--cycles", type=int, default=1, help="number of cycles to run")
+    evolve.add_argument("--dry-run", action="store_true",
+                        help="only synthesise + verify data (CPU only, no training/eval)")
+    evolve.add_argument("--per-cycle", type=int, default=6, help="synthesised tasks per cycle")
+    evolve.add_argument("--seed", type=int, default=42, help="base RNG seed (deterministic tasks)")
+    evolve.add_argument("--base", default="models/DeepSeek-R1-Distill-Qwen-1.5B")
+    evolve.add_argument("--seed-sft", default="data/sft.jsonl")
+    evolve.add_argument("--auto-sft", default="data/auto_sft.jsonl")
+    evolve.add_argument("--state-dir", default="evolution")
+    evolve.add_argument("--best-model", default="checkpoints/sojourner-lora-merged")
+    evolve.add_argument("--epochs", type=float, default=2.0)
+    evolve.add_argument("--max-steps", type=int, default=-1, help="training step cap; -1 = use --epochs")
+    evolve.add_argument("--lr", type=float, default=1.5e-4)
+    evolve.add_argument("--max-len", type=int, default=1024)
+    evolve.add_argument("--grad-accum", type=int, default=2)
+    evolve.add_argument("--eval-limit", type=int, default=4)
+    evolve.add_argument("--eval-max-steps", type=int, default=8)
+    evolve.add_argument("--samples", type=int, default=1)
+    evolve.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
+    evolve.add_argument("--self-play", action="store_true",
+                        help="also collect verified rollouts from the current best model (slow)")
+    evolve.add_argument("--self-play-attempts", type=int, default=1)
+    evolve.add_argument("--eval-baseline", action="store_true",
+                        help="measure the current best model on the held-out subset before the first cycle")
+    evolve.add_argument("--min-delta", type=float, default=0.0,
+                        help="minimum pass-rate gain required before promotion")
+    evolve.add_argument("--quiet", action="store_true")
+    evolve.set_defaults(func=_cmd_evolve)
     return parser
 
 

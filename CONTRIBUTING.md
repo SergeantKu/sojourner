@@ -30,6 +30,8 @@ python -m pip install -e ".[train]"
 - Add unit tests for `permissions.Policy` edge cases (Windows paths, drive letters, absolute paths).
 - Add tools (e.g. `grep`, `glob`) with schemas and permission rules.
 - Add tasks to `data/seed_tasks.jsonl` with clear, verifiable acceptance criteria.
+- Add a new task family to `sojourner/evolution.py`: it must ship a deterministic oracle action
+  sequence and executable checks, and only pass after a real replay in a fresh workspace.
 - Improve `train/train_lora.py`: label masking for assistant tokens only, held-out validation split.
 - Docs: English README translation, tutorials, examples.
 

@@ -54,6 +54,17 @@ results : <|tool_outputs_begin|><|tool_output_begin|>{result}<|tool_output_end|>
 
 - Local experimentation, education and research on small-GPU tool-calling agents.
 - Demonstrating an end-to-end open pipeline: agent traces → SFT export → LoRA training → local inference.
+- Zero-token local serving: `sojourner serve` / `sojourner launch` expose an OpenAI-compatible endpoint
+  and a self-contained local chat page; `desktop/make_shortcut.py` can create a Windows desktop shortcut.
+
+## Environment-verified self-evolution
+
+`sojourner evolve` can generate additional, machine-checked tool-call trajectories from
+deterministic task templates, merge them into the SFT pool, train a candidate adapter, evaluate it
+on held-out tasks with the same executable checks, and promote it only on a strict improvement
+(`evolution/state.json` + `evolution/history.jsonl`). No external teacher model or platform output
+is involved. A `--dry-run` reproduces the data engine on CPU in seconds. Candidate weights produced
+this way are **not** the checkpoint described above unless the promotion gate accepted them.
 
 ## Out-of-scope and limitations
 

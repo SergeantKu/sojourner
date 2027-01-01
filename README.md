@@ -9,7 +9,7 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 
 | 项目状态 | |
 | --- | --- |
-| 离线单测 | 39 项，全部通过（无需 API / GPU） |
+| 离线单测 | 58 项，全部通过（无需 API / GPU） |
 | 许可证 | MIT（代码、SFT 数据、适配器权重） |
 | 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，84 步 / 16.8 分钟 |
 | 模型卡 | [MODEL_CARD.md](MODEL_CARD.md) |
@@ -18,7 +18,8 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 
 - **纯标准库 Agent 核心**：工具注册表、分层权限门、步数预算、上下文压缩、JSONL 轨迹记录、实时步骤输出。
 - **多种后端**：任意 OpenAI 兼容端点（DeepSeek API、vLLM、Ollama……）或本地 fp16 Hugging Face 模型（默认贪心，可选 best-of-N 采样挑选有效工具调用）。
-- **本地 OpenAI 兼容服务**：`sojourner serve` 在本机起 `/v1/chat/completions`，不联网、零平台 token、无限次调用，任何 OpenAI 客户端可直接接入。
+- **本地 OpenAI 兼容服务 + 聊天界面**：`sojourner serve` 在本机起 `/v1/chat/completions`，`sojourner launch` 再自动打开自包含的本地聊天页；不联网、零平台 token、无限次调用。
+- **环境验证式自进化**：`sojourner evolve` 自动「合成任务 → 回放验证 → 累积 SFT → 训练 → 评测 → 达标才晋升」，全程只用本机，失败自动回滚。
 - **真实的 SFT 流水线**：运行轨迹 → `{"messages": [...]}` 数据集 → LoRA/QLoRA 训练 → 合并权重。
 - **DeepSeek 原生工具协议**：`native_format.py` 统一训练渲染与本地推理解析，绕开原版聊天模板的缺陷。
 - **小而透明**：没有魔法依赖，README 里的每个命令都在本仓库实测过。
@@ -81,18 +82,27 @@ sojourner/
 │   ├── trace.py          #   轨迹记录与 SFT 导出
 │   ├── native_format.py  #   DeepSeek 原生工具调用格式的渲染与解析
 │   ├── local_hf.py       #   本地 HF 推理后端（fp16 单卡 / cpu，接 --local-model）
+│   ├── checks.py         #   环境侧校验（文件存在 / 命令退出码 + 关键字），评测与自进化共用
+│   ├── evolution.py      #   环境验证式自进化引擎（合成、验证、去重、训练、评测、晋升门）
 │   ├── serve.py          #   本地 OpenAI 兼容 HTTP 服务（stdlib，零平台 token）
-│   └── cli.py            #   命令行入口
+│   ├── ui.py             #   自包含本地聊天页（无 CDN、无外部请求）
+│   └── cli.py            #   命令行入口：run / export / serve / launch / evolve
 ├── data/
 │   ├── seed_tasks.jsonl  #   8 个自拟沙箱任务，用于采集轨迹和评测
 │   ├── make_seed_sft.py  #   生成手写 SFT 数据（自产，无外部语料）
-│   └── sft.jsonl         #   48 条 Sojourner 工具调用对话
-│   └── selfplay_tasks.jsonl  # 6 个带自动校验的小题，用于自博弈数据采集
+│   ├── sft.jsonl         #   48 条 Sojourner 工具调用对话
+│   ├── selfplay_tasks.jsonl  # 6 个带自动校验的小题，用于自博弈数据采集
+│   └── auto_sft.jsonl    #   自进化累积的、经环境校验通过的轨迹
 ├── train/
 │   ├── train_lora.py     # LoRA / QLoRA SFT 训练脚本（支持 --merge / --val-ratio / --assistant-only / 早停）
 │   └── eval_agent.py     # 种子任务端到端评测（产物/命令检查，支持 --local-model）
 │   └── self_play.py      # 本地模型做题 + 自动校验筛选（只保留通过轨迹的自博弈数据管线）
-├── tests/                # 39 项离线单测（脚本化假模型，无需 API / GPU）
+├── desktop/
+│   ├── make_icon.py      # 纯标准库生成 sojourner.ico（渐变圆角 + 块状 S）
+│   ├── sojourner.ico     # 桌面快捷方式图标
+│   └── make_shortcut.py  # 纯标准库生成 Windows .lnk（MS-SHLLINK，无需 COM）
+├── evolution/           # 自进化状态、逐轮历史与产物（git 忽略）
+├── tests/                # 58 项离线单测（脚本化假模型，无需 API / GPU）
 ├── MODEL_CARD.md         # Sojourner-1.5B 模型卡
 ├── CONTRIBUTING.md       # 贡献指南
 ├── pyproject.toml        # 可安装包定义（core 零依赖，train 为可选依赖组）
@@ -135,10 +145,33 @@ curl http://127.0.0.1:8765/v1/chat/completions -H "Content-Type: application/jso
   "finish_reason":"tool_calls"}]}
 ```
 
-- 端点：`GET /v1/models`、`GET /health`、`POST /v1/chat/completions`（仅 `stream=false`；`tools` 透传，工具调用以 OpenAI `tool_calls` 格式返回）。
+- 端点：`GET /`（本地聊天页）、`GET /ui`、`GET /v1/models`、`GET /health`、`POST /v1/chat/completions`
+  （仅 `stream=false`；`tools` 透传，工具调用以 OpenAI `tool_calls` 格式返回）。
 - 可选 `--api-key` 要求 `Authorization: Bearer <key>`；默认只监听 `127.0.0.1`。
 - 全部推理在本机完成：不联网、不消耗任何 AI 平台 token、可无限次调用；费用只有自己的电和硬件。
 - 局限：当前 1.5B 权重仍处于「协议可跑、任务能力很弱」阶段（种子评测 0/4），适合本地协议演示或换更强底座后的接入层；不要期待它替代云端大模型。
+
+### 一键启动与桌面快捷方式
+
+```bash
+# 加载本地模型 + 起服务 + 自动打开聊天页（等价 serve --open）
+sojourner launch --port 8765
+```
+
+`sojourner/ui.py` 是一整页自包含 HTML：无 CDN、无外部字体、无统计脚本，唯一请求就是本机的
+`/health` 与 `/v1/chat/completions`。模型返回的工具调用会以 JSON 形式展示在气泡里。
+
+Windows 桌面快捷方式可完全离线生成（不需要 PowerShell COM 或第三方库）：
+
+```bash
+python desktop/make_icon.py       # 生成 desktop/sojourner.ico（纯标准库写 PNG + ICO）
+python desktop/make_shortcut.py   # 在桌面写 "Sojourner AI.lnk"，指向 sojourner launch
+python desktop/make_shortcut.py --check   # 回读校验 target / 参数 / 工作目录 / 图标
+```
+
+`.lnk` 按 MS-SHLLINK 规范写入 LinkTargetIDList（My Computer → 盘符 → 路径分段）、LinkInfo 回退路径、
+工作目录、启动参数与图标位置；图标是渐变圆角底 + 块状 S。双击快捷方式会开一个控制台窗口跑本地服务并自动打开
+`http://127.0.0.1:8765/`；关掉控制台即停止服务。
 
 ## 采集轨迹 → 导出 SFT 数据
 
@@ -176,6 +209,50 @@ python train/self_play.py --local-model checkpoints/sojourner-lora-merged \
 - 只有「循环以 finish 结束」且全部 checks 通过的轨迹才会写入 `data/auto_sft.jsonl`，建议人工复核后再并入 SFT 数据集。
 - 本机 v5 实测：**0/12 通过**（模型出现 `python3` 不写文件就运行、`write_file` 参数 JSON 损坏、失败后仍 `finish` 谎报成功等），因此未生成自动数据、也未用未验证数据重训。
 - Windows 下 `run_shell` 会把 `python3` 规范为 `python`（`sojourner/tools.py::_normalize_command`），避免命令因别名不存在而失败。
+
+## 自进化闭环（环境验证、失败回滚）
+
+`sojourner evolve` 实现的是**可审计、可复现的环境验证式自改进**，不依赖外部教师模型或平台输出：
+
+| 步骤 | 做什么 | 由谁判定 |
+| --- | --- | --- |
+| 1 合成 | 按 `--seed` 确定性生成参数化任务（CLI 脚本 / unittest 模块 / 数据文件 + 脚本三类） | 无模型参与 |
+| 2 验证 | 把「标准答案」的工具调用序列通过真实工具执行器回放，再跑文件存在 + 命令退出码/关键字检查 | 可执行环境 |
+| 3 累积 | 只有验证通过的轨迹按 transcript 哈希去重后追加到 `data/auto_sft.jsonl` | 环境 |
+| 4 训练 | 合并 `data/sft.jsonl` + 自动数据 → LoRA SFT → 合并候选权重 | 本机 GPU |
+| 5 评测 | 用**同一套 checks** 跑 held-out 种子任务，产出 `passed / completed / total` | 环境 |
+| 6 晋升 | 通过率（次之比完成率、再比 eval_loss）严格变好才更新 `evolution/state.json` 的 `best_model` 指针；否则回滚 | 门控 |
+
+```bash
+# CPU-only 验证数据引擎：秒级，不训练、不评测，可反复跑
+sojourner evolve --dry-run --cycles 2 --per-cycle 12
+
+# 完整闭环（需要 CUDA 权重；--max-steps/--eval-limit 可缩小规模）
+python -m sojourner.cli evolve --cycles 1 --per-cycle 12 \
+  --base models/DeepSeek-R1-Distill-Qwen-1.5B \
+  --max-steps 20 --eval-limit 2 --eval-max-steps 4 --max-len 1024 --grad-accum 2
+
+# 先用同一套 held-out 子集测出当前最好模型的基线分，再开始迭代（推荐第一件事就做）
+sojourner evolve --cycles 0 --eval-baseline --eval-limit 2 --eval-max-steps 4
+
+# 额外把当前最好模型的真实 rollout 也纳入数据（慢，默认关闭）
+sojourner evolve --cycles 1 --self-play --self-play-attempts 1
+```
+
+产物：`evolution/state.json`（当前 best 指针与分数）、`evolution/history.jsonl`（逐轮决策、可追溯）、
+`evolution/cycle_NNN/`（合成任务及验证报告、本轮 `sft.jsonl`、训练/评测日志与候选权重）。
+
+设计要点与边界：
+
+- **不造数据幻觉**：训练样本必须先在隔离工作区里真实执行并全部通过 checks，写文件、跑命令、退出码都是真的。
+  验证逻辑抽到 `sojourner/checks.py`，评测、自博弈、自进化三方共用，避免「自评自夸」。
+- **不自我拔高**：晋升门只认 held-out 任务结果；没有改善就保留原模型，逐轮结果写入 history 供人工复核。
+  没有基线测量时，通过率为 0 的候选绝不晋升（`--eval-baseline` 可先测当前最好模型）。
+- **不是通用自我意识**：这是「环境给奖励 → 数据闭环 → 权重迭代」的工程自改进，能力上限仍由 1.5B 底座、数据量与算力决定。
+  本机实测：`--dry-run` 12/12 合成任务通过验证、新增 12 条 SFT、合并后 60 条；一次完整闭环（`--max-steps 12 --eval-limit 2`）
+  耗时 8 分 32 秒，训练 12 步 / train_loss 1.466 / best_eval_loss 0.9529，评测 0/2、完成 2/2。
+  基线实测（v5 权重，同样 2 个 held-out 任务）：0/2 通过、1/2 完成，写入 `state.json` 作为后续比较基准；
+  第一次闭环曾因「无基线 + 完成率」误晋升，已修正门控并回滚指针，`history.jsonl` 里保留了更正记录。
 
 ## 训练 Sojourner（LoRA / QLoRA）
 
@@ -257,6 +334,8 @@ PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:64 python -u train/train_lora.py \
 - 模型在较长任务上仍会生成重复退化内容、空回复或代码语法错误（少括号、测试类未继承 `TestCase` 等），导致评测失败；
   评测 0/4、自博弈 0/12 说明 1.5B 底座 + 48 条 SFT 数据还不足以支撑独立开发任务。
 - 与云端大模型相比，本项目定位是「本地、零 token、开源可复现的样板与数据/训练/服务全链路」，不承诺在通用能力上超越商业大模型。
+- 自进化闭环只覆盖「可自动判分的小任务 → 工具调用协议」这一窄域；合成任务族目前只有 3 类参数化模板，
+  不会自动发明新工具或新推理能力，也不改变底座架构。要真正提升通用能力仍需要更强底座与大量真实轨迹。
 - `--assistant-only` 仅支持 DeepSeek 原生格式的 tokenizer；训练脚本要求在 transformers < 5 上运行。
 - 本地推理为 fp16、单卡加载，6GB 显存下 `1.5B` 可用；默认贪心解码，`--samples N --temperature T` 可做 best-of-N 采样选择（首个可解析出工具调用的候选胜出）。
   更大的底座请用 `--qlora` 并准备更大显存。

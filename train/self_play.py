@@ -23,9 +23,9 @@ for extra in (ROOT, ROOT / "train"):
         sys.path.insert(0, str(extra))
 
 from sojourner.agent import Agent  # noqa: E402
+from sojourner.checks import all_pass, run_checks  # noqa: E402
 from sojourner.local_hf import LocalHFLLM  # noqa: E402
 from sojourner.permissions import Policy  # noqa: E402
-from eval_agent import run_checks  # noqa: E402
 
 
 def main() -> int:
@@ -70,7 +70,7 @@ def main() -> int:
                     print(f"[error] {task['id']} attempt {attempt + 1}: {exc}")
                 checks = run_checks(ws, task.get("checks") or [])
                 checks_ok = sum(1 for ok, _ in checks if ok)
-                ok = completed and bool(checks) and checks_ok == len(checks)
+                ok = completed and all_pass(checks)
                 if ok:
                     sink.write(json.dumps({"messages": messages}, ensure_ascii=False) + "\n")
                     sink.flush()

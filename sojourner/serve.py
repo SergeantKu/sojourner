@@ -11,9 +11,10 @@ Continue, Cline, chat UIs, curl, ...) can point at it:
       -d '{"model": "sojourner-1.5b", "messages": [{"role": "user", "content": "hi"}]}'
 
 Endpoints:
+  GET  /                local chat UI (self-contained HTML, no external requests)
+  GET  /health
   GET  /v1/models
   POST /v1/chat/completions   (stream=false only; tool calls returned in OpenAI format)
-  GET  /health
 """
 
 from __future__ import annotations
@@ -23,7 +24,21 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from .agent import SYSTEM_PROMPT
 from .llm import LLMResponse
+from .ui import CHAT_HTML
+
+
+def prepare_messages(messages: list[dict]) -> list[dict]:
+    """Match the SFT prompt: a local checkpoint expects the Sojourner system prompt first.
+
+    OpenAI clients (including the bundled chat UI) usually send only user/assistant
+    turns; without the training-time system prompt the 1.5B model falls out of
+    distribution and emits degenerate text. An explicit client system message wins.
+    """
+    if messages and messages[0].get("role") != "system":
+        return [{"role": "system", "content": SYSTEM_PROMPT}, *messages]
+    return messages
 
 
 def make_completion(response: LLMResponse, model: str) -> dict:
@@ -91,15 +106,26 @@ class SojournerHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.end_headers()
 
+    def _send_html(self, status: int, html: str) -> None:
+        body = html.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self) -> None:
         path = self._path()
-        if path == "/v1/models":
+        if path in ("", "/ui"):
+            self._send_html(200, CHAT_HTML)
+        elif path == "/v1/models":
             self._send_json(200, {
                 "object": "list",
                 "data": [{"id": self.model_name, "object": "model",
                           "created": int(time.time()), "owned_by": "sojourner"}],
             })
-        elif path in ("", "/health"):
+        elif path == "/health":
             self._send_json(200, {"status": "ok", "model": self.model_name})
         else:
             self._error(404, f"unknown path: {self.path}")
@@ -125,7 +151,7 @@ class SojournerHandler(BaseHTTPRequestHandler):
             self._error(400, str(exc))
             return
         try:
-            response = self.llm.chat(messages, tools=payload.get("tools"))
+            response = self.llm.chat(prepare_messages(messages), tools=payload.get("tools"))
         except Exception as exc:  # keep the server alive on model errors
             self._error(500, f"model error: {exc}", "server_error")
             return

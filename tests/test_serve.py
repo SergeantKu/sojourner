@@ -13,8 +13,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from sojourner.agent import SYSTEM_PROMPT  # noqa: E402
 from sojourner.llm import ChatModel, LLMResponse, ToolCall  # noqa: E402
-from sojourner.serve import build_server, make_completion  # noqa: E402
+from sojourner.serve import build_server, make_completion, prepare_messages  # noqa: E402
 
 
 class FakeLLM(ChatModel):
@@ -70,7 +71,15 @@ class ServeTests(unittest.TestCase):
         self.assertEqual(choice["message"]["role"], "assistant")
         self.assertEqual(choice["message"]["content"], "hello from Sojourner")
         self.assertEqual(choice["finish_reason"], "stop")
-        self.assertEqual(self.llm.seen[0][0]["content"], "say hi")
+        self.assertEqual(self.llm.seen[0][0]["content"], SYSTEM_PROMPT)
+        self.assertEqual(self.llm.seen[0][1]["content"], "say hi")
+
+    def test_system_prompt_injection(self):
+        self.assertEqual(prepare_messages([{"role": "user", "content": "hi"}]),
+                         [{"role": "system", "content": SYSTEM_PROMPT},
+                          {"role": "user", "content": "hi"}])
+        custom = [{"role": "system", "content": "mine"}, {"role": "user", "content": "hi"}]
+        self.assertEqual(prepare_messages(custom), custom)
 
     def test_tool_call_completion(self):
         self.start(LLMResponse(tool_calls=[ToolCall(

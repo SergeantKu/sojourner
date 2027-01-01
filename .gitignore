@@ -12,3 +12,4 @@ eval_runs*/
 *.log
 *_log.txt
 selfplay_runs/
+evolution/

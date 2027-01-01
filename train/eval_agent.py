@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -22,36 +21,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from sojourner.agent import Agent
+from sojourner.checks import all_pass, run_checks  # re-exported for backwards compatibility
 from sojourner.llm import OpenAICompatLLM
 from sojourner.permissions import Policy
-
-
-def run_checks(workspace: Path, checks: list[dict]) -> list[tuple[bool, str]]:
-    """Verify task artifacts: file existence and shell commands with exit code/substring checks."""
-    results: list[tuple[bool, str]] = []
-    for check in checks or []:
-        kind = check.get("type")
-        if kind == "file_exists":
-            target = workspace / str(check.get("path", ""))
-            results.append((target.is_file(), f"file_exists {check.get('path')}"))
-        elif kind == "cmd":
-            command = str(check.get("command", ""))
-            try:
-                proc = subprocess.run(command, shell=True, cwd=str(workspace), capture_output=True,
-                                      text=True, encoding="utf-8", errors="replace",
-                                      timeout=int(check.get("timeout", 60)))
-            except Exception as exc:  # timeout or launch failure
-                results.append((False, f"cmd {command!r} failed to run: {exc}"))
-                continue
-            output = (proc.stdout or "") + (proc.stderr or "")
-            ok = proc.returncode == int(check.get("expect_exit", 0))
-            needle = check.get("expect_substring")
-            if ok and needle is not None:
-                ok = str(needle) in output
-            results.append((ok, f"cmd {command!r} -> exit {proc.returncode}"))
-        else:
-            results.append((False, f"unknown check type: {kind!r}"))
-    return results
 
 
 def main() -> int:
@@ -103,7 +75,7 @@ def main() -> int:
         checks = run_checks(ws, item.get("checks") or [])
         checks_ok = sum(1 for ok, _ in checks if ok)
         # A task passes only when the loop completed AND every artifact/command check passed.
-        ok = completed and checks_ok == len(checks)
+        ok = completed and all_pass(checks)
         completed_count += int(completed)
         passed += int(ok)
         summary.append({"id": item["id"], "ok": ok, "completed": completed, "steps": steps,
