@@ -368,6 +368,18 @@ huggingface-cli upload <your-org>/sojourner-1.5b checkpoints/sojourner-lora ./ad
 
 请同时上传本仓库的 `LICENSE`、`MODEL_CARD.md`，并在模型卡中保留 DeepSeek 的版权与许可声明、注明修改。
 
+## 发布到 GitHub（维护者）
+
+本仓库已带一键发布脚本，只需一个具备 `repo` 权限的 GitHub Personal Access Token：
+
+```bash
+export GITHUB_TOKEN=ghp_...
+python scripts/publish_github.py            # 创建公开仓库 sojourner，设置 topics，推送 main
+python scripts/publish_github.py --dry-run  # 仅预览
+```
+
+脚本会自动把真实的仓库 URL 写入 `pyproject.toml`，token 只通过临时环境变量传给 git，不会写入 `.git/config` 或任何仓库文件。
+
 ## 参与贡献
 
 欢迎 issue 与 PR，尤其是：更多真实轨迹数据、assistant 段 label 掩码、新工具与权限规则、英文文档。
