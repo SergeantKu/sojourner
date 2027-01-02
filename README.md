@@ -21,7 +21,7 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 | 项目状态 | |
 | --- | --- |
 | 在线站点 | **https://sojourner-ai.com**（Cloudflare Tunnel，已上线） |
-| 离线单测 | 238 项，全部通过（无需 API / GPU） |
+| 离线单测 | 252 项，全部通过（无需 API / GPU） |
 | 作者 | Shaojun Gu |
 | 许可证 | MIT（代码、SFT 数据、适配器权重） |
 | 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，84 步 / 16.8 分钟 |
@@ -101,6 +101,8 @@ sojourner/
 │   ├── local_hf.py       #   本地 HF 推理后端（fp16 单卡 / cpu，接 --local-model）
 │   ├── checks.py         #   环境侧校验（文件存在 / 命令退出码 + 关键字），评测与自进化共用
 │   ├── evolution.py      #   环境验证式自进化引擎（合成、验证、去重、训练、评测、晋升门）
+│   ├── grpo.py           #   GRPO 组相对策略优化的核心数学（组内 advantage + clipped 目标 + KL 正则，离线可测）
+│   ├── task_pool.py      #   持久化、去重的任务池（SFT / 自博弈 / RL 三方共用）
 │   ├── serve.py          #   本地 OpenAI 兼容 HTTP 服务（stdlib，零平台 token）
 │   ├── ui.py             #   自包含本地聊天页（无 CDN、无外部请求）
 │   ├── cli.py            #   命令行入口：run / export / serve / launch / web / evolve
@@ -130,7 +132,7 @@ sojourner/
 ├── scripts/
 │   └── publish_github.py # 一键创建公开 GitHub 仓库并推送（需自己的 token）
 ├── evolution/           # 自进化状态、逐轮历史与产物（git 忽略）
-├── tests/                # 238 项离线单测（脚本化假模型，无需 API / GPU）
+├── tests/                # 252 项离线单测（脚本化假模型，无需 API / GPU）
 ├── MODEL_CARD.md         # Sojourner-1.5B 模型卡
 ├── CONTRIBUTING.md       # 贡献指南
 ├── pyproject.toml        # 可安装包定义（core 零依赖，train 为可选依赖组）
@@ -406,6 +408,44 @@ python -m sojourner.cli evolve --endless --stall-limit 3 \
   耗时 8 分 32 秒，训练 12 步 / train_loss 1.466 / best_eval_loss 0.9529，评测 0/2、完成 2/2。
   基线实测（v5 权重，同样 2 个 held-out 任务）：0/2 通过、1/2 完成，写入 `state.json` 作为后续比较基准；
   第一次闭环曾因「无基线 + 完成率」误晋升，已修正门控并回滚指针，`history.jsonl` 里保留了更正记录。
+
+## 强化学习环（GRPO，组相对策略优化）
+
+自进化闭环之外，Sojourner 提供一条 GRPO 路径（DeepSeekMath 的组相对策略优化）：
+用 `sojourner/checks.py` 的环境校验结果作为奖励，同任务采样一组 rollout、组内相对归一化作 advantage，
+再用 PPO 式 clipped 目标 + 参考模型 KL 正则做策略梯度——**不需要 critic（价值网络）**，这是它能在单张 6GB 卡上可行的关键。
+
+核心数学在 `sojourner/grpo.py`，**纯浮点、离线可单测、不 import torch**（标量路径），张量版 `grpo_loss_torch` 仅在真实训练步里惰性 import：
+
+```python
+from sojourner.grpo import grpo_advantage, grpo_loss
+# 同任务一组 rollout 的环境奖励 -> 组内相对 advantage（减均值除标准差）
+advantage = grpo_advantage([0.0, 1.0, 2.0, 3.0])   # [-1.34, -0.45, 0.45, 1.34]
+# PPO clipped 目标 + KL 正则（ref 为参考模型逐 token log-prob）
+loss = grpo_loss(logprobs, old_logprobs, advantage, ref_logprobs=ref_logprobs)
+```
+
+设计边界（诚实声明）：
+
+- 这是**降级、可跑的 GRPO 数学核心**，不是依赖 `trl` 的 `GRPOTrainer` 全流程；标准 GRPO 每组 8 个 rollout + 两份模型（策略 + 参考）在 6GB GTX1060 上物理跑不动，本模块把「组内相对归一化 + clipped 目标 + KL 正则」这层精髓做成可单测、可复用的纯函数，供后续在更大显存上接完整训练步。
+- 奖励完全来自环境（`checks.py`），无外部教师模型，无自评自夸；组内相对意味着「比同组其它 rollout 更好」才拿到正 advantage，而非绝对分数。
+- 奖励信号仍是「产物校验通过 / 命令退出码」这类窄域客观信号，与自进化闭环一致，不会凭空产生新能力。
+
+## 持久化任务池（SFT / 自博弈 / RL 三方共用）
+
+`sojourner/task_pool.py` 把瞬时生成的参数化任务沉淀成**去重、可增长、可审计**的任务池，
+避免每次运行随机重抽导致任务分布漂移，也让 SFT、自博弈、RL 三条路径吃到同一批稳定任务：
+
+```python
+from sojourner.task_pool import grow, stats
+# 合成 8 个任务追加进池（按任务文本去重，池只增不减）
+grow("data/task_pool.jsonl", seed=42, count=8, difficulty_weights={"easy": 1, "medium": 1, "hard": 2})
+stats("data/task_pool.jsonl")   # 难度分布 + 各任务族计数
+```
+
+`train/self_play.py` 加 `--grow-pool data/task_pool.jsonl` 即可在合成自博弈任务的同时把任务沉淀进池
+（去重累积），任务池记录形如 `{"id","task","checks","builder","difficulty"}`，与
+`train/self_play.py`、`train/eval_agent.py` 直接兼容。
 
 ## 训练 Sojourner（LoRA / QLoRA）
 

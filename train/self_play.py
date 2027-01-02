@@ -46,15 +46,26 @@ def load_tasks(args) -> list[dict]:
     ``--synthesize`` reuses ``sojourner.evolution.generate_specs`` so the
     self-play pool inherits the same 9 deterministic task families and their
     easy/medium/hard difficulty rungs, instead of a handful of hand-written
-    tasks. Otherwise the records are read from ``--tasks`` verbatim.
+    tasks. With ``--grow-pool PATH`` the synthesised tasks are also persisted
+    (deduplicated) into a growing pool file that SFT / self-play / RL can all
+    re-read, so the task distribution stays stable across runs.
     """
     if getattr(args, "synthesize", False):
         from sojourner.evolution import generate_specs
         specs = generate_specs(args.seed, args.count,
                                difficulty_weights=args.difficulty_weights or None)
-        return [{"id": spec.id, "task": spec.task, "checks": spec.checks,
-                 "difficulty": spec.difficulty, "builder": spec.builder}
-                for spec in specs]
+        records = [{"id": spec.id, "task": spec.task, "checks": spec.checks,
+                    "difficulty": spec.difficulty, "builder": spec.builder}
+                   for spec in specs]
+        pool_path = getattr(args, "grow_pool", None)
+        if pool_path:
+            from sojourner.task_pool import grow
+            summary = grow(pool_path, args.seed, args.count,
+                           difficulty_weights=args.difficulty_weights or None,
+                           tag_prefix="selfplay")
+            print(f"[pool] {summary['added']} new / {summary['duplicates']} dup "
+                  f"-> {pool_path} (total {summary['total']})")
+        return records
     path = Path(args.tasks)
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
             if line.strip()]
@@ -70,6 +81,9 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=100, help="synthesis seed (with --synthesize)")
     parser.add_argument("--difficulty-weights", default=None,
                         help="optional JSON dict of easy/medium/hard weights (with --synthesize)")
+    parser.add_argument("--grow-pool", default=None,
+                        help="optional path to a persistent task pool to grow (deduplicated) "
+                             "when synthesising, shared across SFT/self-play/RL")
     parser.add_argument("--attempts", type=int, default=2, help="rollouts per task")
     parser.add_argument("--samples", type=int, default=2, help="best-of-N samples per model step")
     parser.add_argument("--temperature", type=float, default=0.7)
