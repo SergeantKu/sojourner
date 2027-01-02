@@ -156,6 +156,7 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
         samples=args.samples, device=args.device,
         self_play=args.self_play, self_play_attempts=args.self_play_attempts,
         self_play_synthesize=not args.self_play_fixed, self_play_count=args.self_play_count,
+        grpo=args.grpo, grpo_steps=args.grpo_steps,
         eval_baseline=args.eval_baseline, min_delta=args.min_delta, quiet=args.quiet,
         endless=args.endless, stall_limit=args.stall_limit,
     )
@@ -265,6 +266,10 @@ def build_parser() -> argparse.ArgumentParser:
                              "freshly synthesised tasks (default: synthesise)")
     evolve.add_argument("--self-play-count", type=int, default=8,
                         help="tasks to synthesise per self-play cycle")
+    evolve.add_argument("--grpo", action="store_true",
+                        help="RL-refine the SFT candidate with GRPO before promotion (SFT cold-start -> RL)")
+    evolve.add_argument("--grpo-steps", type=int, default=4,
+                        help="GRPO policy update steps per refinement")
     evolve.add_argument("--eval-baseline", action="store_true",
                         help="measure the current best model on the held-out subset before the first cycle")
     evolve.add_argument("--min-delta", type=float, default=0.0,

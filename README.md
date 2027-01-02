@@ -21,7 +21,7 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 | 项目状态 | |
 | --- | --- |
 | 在线站点 | **https://sojourner-ai.com**（Cloudflare Tunnel，已上线） |
-| 离线单测 | 261 项，全部通过（无需 API / GPU） |
+| 离线单测 | 264 项，全部通过（无需 API / GPU） |
 | 作者 | Shaojun Gu |
 | 许可证 | MIT（代码、SFT 数据、适配器权重） |
 | 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，84 步 / 16.8 分钟 |
@@ -133,7 +133,7 @@ sojourner/
 ├── scripts/
 │   └── publish_github.py # 一键创建公开 GitHub 仓库并推送（需自己的 token）
 ├── evolution/           # 自进化状态、逐轮历史与产物（git 忽略）
-├── tests/                # 261 项离线单测（脚本化假模型，无需 API / GPU）
+├── tests/                # 264 项离线单测（脚本化假模型，无需 API / GPU）
 ├── MODEL_CARD.md         # Sojourner-1.5B 模型卡
 ├── CONTRIBUTING.md       # 贡献指南
 ├── pyproject.toml        # 可安装包定义（core 零依赖，train 为可选依赖组）
@@ -452,6 +452,19 @@ python train/train_grpo.py \
 - GRPO 的 advantage 是**组内** z-score，单个任务组的 advantage 均值为 0，因此脚本会把 `--batch-tasks` 个任务组**合并**后一起更新，才能得到非退化的梯度。
 - 完整的 GRPO 需要「采样时冻结 `log π_old`、更新时带梯度重算 `log π_new` 得 `ratio = exp(Δ)`」。默认（小显存）走**诚实降级**：`ratio = 1`，梯度只来自符号化的 advantage（方向正确、但缺少重要性加权）。加 `--full-ratio` 才会用 `LocalHFLLM.score_sequence(..., grad=True)` 重新评分形成真正的 importance ratio——这一步需要更多显存（输入梯度）。
 - 参考模型 `--ref` 可选；不传则 KL 项关闭。
+
+### 接入进化闭环（SFT 冷启动 → RL）
+
+GRPO 精调作为可选的第二阶段接入 `sojourner evolve`：每轮先 SFT 训练出一个候选，再用 GRPO 对其
+做几步强化精调，然后重新评测、择优晋升（RL 没提升就保留 SFT 候选）：
+
+```bash
+sojourner evolve --cycles 1 --grpo --grpo-steps 4 \
+    --eval-pool data/task_pool.jsonl
+```
+
+默认 `--grpo` 关闭（GRPO 训练环需真实 GPU 且尚未在 6GB 卡上实测验证），开启后走
+「SFT 冷启动 → GRPO 强化」的两阶段范式（与 DeepSeek-R1 一致）。
 
 ## 持久化任务池（SFT / 自博弈 / RL 三方共用）
 

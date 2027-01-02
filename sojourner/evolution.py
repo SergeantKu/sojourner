@@ -726,6 +726,8 @@ class EvolutionConfig:
     self_play_attempts: int = 1
     self_play_synthesize: bool = True  # reuse the 9-family synthesizer instead of the fixed task file
     self_play_count: int = 8           # tasks to synthesize when self_play_synthesize is on
+    grpo: bool = False          # RL-refine the SFT candidate with GRPO before promotion
+    grpo_steps: int = 4         # GRPO policy update steps per refinement
     eval_baseline: bool = False
     min_delta: float = 0.0
     endless: bool = False       # keep evolving until STOP / stall limit
@@ -812,6 +814,29 @@ def _evaluate_candidate(config: EvolutionConfig, cycle_dir: Path, model: Path) -
     return metrics
 
 
+def _rl_refine_candidate(config: EvolutionConfig, cycle_dir: Path, model: Path) -> Path | None:
+    """RL-refine a freshly SFT'd candidate with GRPO; return the refined adapter dir.
+
+    Runs ``train/train_grpo.py`` on ``model`` (the merged SFT checkpoint) against
+    the persistent task pool, then merges nothing further — GRPO writes its own
+    adapter. Returns the output directory on success, or ``None`` (in which case
+    the caller falls back to the SFT candidate). This is the "SFT cold-start →
+    RL" second stage of the loop, and is opt-in via ``--grpo``.
+    """
+    out = cycle_dir / "grpo"
+    cmd = [sys.executable, "train/train_grpo.py", "--base", str(model),
+           "--pool", str(config.path(config.eval_pool or "data/task_pool.jsonl")),
+           "--steps", str(config.grpo_steps), "--out", str(out),
+           "--workdir", str(cycle_dir / "grpo_runs"), "--seed", str(config.seed)]
+    if config.device == "cpu":
+        cmd += ["--temperature", "0.0"]
+    proc = _run(config, cmd, cycle_dir / "grpo.log")
+    if proc.returncode != 0 or not (out / "adapter_config.json").is_file():
+        _log(config, f"GRPO refinement failed (exit {proc.returncode}); keeping SFT candidate")
+        return None
+    return out
+
+
 def run_cycle(config: EvolutionConfig, cycle: int, state: dict,
               weights: dict | None = None,
               difficulty_weights: dict | None = None) -> dict:
@@ -882,6 +907,21 @@ def run_cycle(config: EvolutionConfig, cycle: int, state: dict,
         return entry
     if summary.get("best_eval_loss") is not None:
         metrics["best_eval_loss"] = summary["best_eval_loss"]
+
+    # Optional second stage: RL-refine the SFT candidate with GRPO, then re-eval.
+    if config.grpo:
+        refined = _rl_refine_candidate(config, cycle_dir, merged)
+        entry["grpo"] = {"refined": refined is not None,
+                         "steps": config.grpo_steps}
+        if refined is not None:
+            rl_metrics = _evaluate_candidate(config, cycle_dir, refined)
+            entry["grpo_evaluation"] = rl_metrics
+            if rl_metrics is not None and rl_metrics.get("pass_rate", 0) >= metrics.get("pass_rate", 0):
+                _log(config, "GRPO refinement matched or beat SFT; promoting the RL model")
+                metrics = rl_metrics
+                merged = refined
+            else:
+                _log(config, "GRPO refinement did not improve; promoting the SFT candidate")
 
     promoted, reason = should_promote(state.get("best"), metrics, config.min_delta)
     entry["decision"] = {"promoted": promoted, "reason": reason,
