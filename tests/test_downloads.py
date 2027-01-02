@@ -126,7 +126,11 @@ class SourceBundleTests(unittest.TestCase):
                                  "commits.txt", "SYNC.md"):
                     self.assertIn(required, names)
                 self.assertTrue(zf.read("sojourner-main.bundle").startswith(b"# v2 git bundle"))
-                self.assertTrue(zf.read("sojourner-updates.patch"))
+                # The pending patch may legitimately be empty when main is fully
+                # pushed to origin (nothing unpushed to format). It must still be
+                # present as an entry; assert non-empty only for the history files.
+                self.assertIn("sojourner-updates.patch", names)
+                self.assertTrue(zf.read("commits.txt"))
                 self.assertIn(b"git clone", zf.read("SYNC.md"))
             ctype, resolved = downloads.resolve_download(downloads.SYNC_NAME, downloads.ROOT, cache)
             self.assertEqual(ctype, "application/zip")

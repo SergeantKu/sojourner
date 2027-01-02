@@ -295,6 +295,14 @@ class AccessTokenHttpTests(unittest.TestCase):
         status, _, _ = self._get("/favicon.svg")
         self.assertIn(status, (200, 404))  # served (or missing) but never gated
 
+    def test_robots_and_sitemap_are_public(self):
+        status, _, body = self._get("/robots.txt")
+        self.assertEqual(status, 200)
+        self.assertIn("Sitemap", body)
+        status, _, body = self._get("/sitemap.xml")
+        self.assertEqual(status, 200)
+        self.assertIn("<urlset", body)
+
     def test_root_serves_gate_without_token(self):
         status, headers, body = self._get("/")
         self.assertEqual(status, 200)

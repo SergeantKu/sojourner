@@ -993,7 +993,8 @@ class WebHandler(BaseHTTPRequestHandler):
         # crawlers keep working even behind an access token; the app itself
         # (the "/" page and every /api/* route) is gated below.
         public = path == "/api/health" or path.startswith("/static/") \
-            or path in ("/favicon.ico", "/favicon.svg", "/logo.svg", "/manifest.webmanifest")
+            or path in ("/favicon.ico", "/favicon.svg", "/logo.svg", "/manifest.webmanifest",
+                        "/robots.txt", "/sitemap.xml")
         if not public and not self._token_ok():
             if path.startswith("/api/"):
                 self._err(401, "访问需要有效的访问令牌（access token）")
@@ -1071,6 +1072,8 @@ class WebHandler(BaseHTTPRequestHandler):
             self._static("logo.svg")
         elif path == "/manifest.webmanifest":
             self._static("manifest.webmanifest")
+        elif path in ("/robots.txt", "/sitemap.xml"):
+            self._static(path[1:])
         else:
             self._err(404, f"unknown path: {path}")
 
