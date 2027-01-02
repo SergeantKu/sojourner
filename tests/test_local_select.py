@@ -14,6 +14,13 @@ sys.path.insert(0, str(ROOT))
 from sojourner.llm import LLMResponse, ToolCall  # noqa: E402
 from sojourner.local_hf import LocalHFLLM, pick_best, score_response, split_prompt_target  # noqa: E402
 
+try:
+    import torch  # noqa: F401
+    HAS_TORCH = True
+except ImportError:
+    torch = None
+    HAS_TORCH = False
+
 
 class InferenceLockTests(unittest.TestCase):
     """The inference lock serializes model.generate() calls on a single GPU.
@@ -246,8 +253,8 @@ class ScoreSequenceForwardTests(unittest.TestCase):
 
         return type("T", (), {"__call__": tok})()
 
+    @unittest.skipUnless(HAS_TORCH, "torch not installed")
     def test_mean_log_prob_of_target_tokens(self):
-        import torch
         prompt_ids = [10, 11, 12]   # 3 prompt tokens
         target_ids = [20, 21]       # 2 target tokens
         llm = self._bare(torch)
@@ -275,8 +282,8 @@ class ScoreSequenceForwardTests(unittest.TestCase):
         self.assertIsInstance(out, float)
         self.assertAlmostEqual(out, float(expected), places=5)
 
+    @unittest.skipUnless(HAS_TORCH, "torch not installed")
     def test_grad_true_returns_tensor(self):
-        import torch
         prompt_ids = [10, 11, 12]
         target_ids = [20, 21]
         llm = self._bare(torch)
@@ -298,8 +305,8 @@ class ScoreSequenceForwardTests(unittest.TestCase):
         self.assertIsInstance(out, torch.Tensor)
         self.assertEqual(out.dim(), 0)  # scalar
 
+    @unittest.skipUnless(HAS_TORCH, "torch not installed")
     def test_requires_assistant_final_message(self):
-        import torch
         llm = self._bare(torch)
         with self.assertRaises(ValueError):
             llm.score_sequence([{"role": "user", "content": "hi"}])

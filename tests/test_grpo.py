@@ -480,7 +480,13 @@ class TrainGrpoMainTests(unittest.TestCase):
         self.assertIn("torch is required", buf.getvalue())
 
     def test_main_grows_empty_pool(self):
-        """An empty/missing pool is synthesised before loading any model."""
+        """An empty/missing pool is synthesised *before* the torch gate.
+
+        Growing the pool is pure data generation (no model, no torch), so it
+        must happen even when torch is absent. We simulate the no-torch CI
+        environment and assert the pool is still grown before main() bails out
+        with the "torch required" exit.
+        """
         from unittest import mock
         from train.train_grpo import main
         from io import StringIO
@@ -490,22 +496,19 @@ class TrainGrpoMainTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             pool = Path(tmp) / "pool.jsonl"
             buf = StringIO()
-            # torch import succeeds, but _load_model is intercepted to stop the
-            # run right after the pool is grown (before touching a real model).
             with mock.patch.object(_sys, "argv",
                                    ["train_grpo.py", "--base", "m", "--pool", str(pool),
                                     "--pool-count", "4", "--steps", "1"]), \
                  mock.patch.object(_sys, "stdout", buf), \
-                 mock.patch("train.train_grpo._load_model",
-                            side_effect=SystemExit(0)):
-                try:
-                    code = main()
-                except SystemExit as exc:
-                    code = exc.code
-            self.assertEqual(code, 0)
+                 mock.patch.dict("sys.modules", {"torch": None}):
+                code = main()
+            # The pool is grown (data path works without torch) ...
             self.assertTrue(pool.is_file())
             self.assertGreater(len(pool.read_text(encoding="utf-8").splitlines()), 0)
             self.assertIn("pool empty", buf.getvalue())
+            # ... but the training loop still refuses to run without torch.
+            self.assertEqual(code, 1)
+            self.assertIn("torch is required", buf.getvalue())
 
 
 if __name__ == "__main__":

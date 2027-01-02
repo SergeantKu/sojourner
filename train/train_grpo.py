@@ -230,12 +230,9 @@ def main() -> int:
         print("dry-run: no model loaded, no update performed.")
         return 0
 
-    try:
-        import torch
-    except ImportError as exc:
-        print("torch is required for GRPO training:", exc)
-        return 1
-
+    # The task pool is synthesised from pure data (no model, no torch), so an
+    # empty pool is grown *before* the torch gate. This keeps the data path
+    # usable offline and lets the grow step be exercised without a GPU.
     pool_path = Path(args.pool)
     tasks = read_pool(pool_path)
     if not tasks:
@@ -243,6 +240,12 @@ def main() -> int:
         grow(pool_path, args.pool_seed, args.pool_count)
         tasks = read_pool(pool_path)
     print(f"loaded {len(tasks)} task(s) from {pool_path}")
+
+    try:
+        import torch
+    except ImportError as exc:
+        print("torch is required for GRPO training:", exc)
+        return 1
 
     policy, reference = _load_model(args.base, args.ref, args.temperature,
                                     args.max_new_tokens)
