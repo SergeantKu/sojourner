@@ -210,6 +210,72 @@ class ServeTests(unittest.TestCase):
         self.assertIsNone(with_call["choices"][0]["message"]["content"])
         self.assertEqual(with_call["choices"][0]["finish_reason"], "tool_calls")
 
+    def test_non_object_json_body_is_rejected(self):
+        # A JSON body that is not an object (e.g. a bare list/string) must be a
+        # 400, not a crash on payload.get().
+        self.start(LLMResponse(content="ok"))
+        body = json.dumps([1, 2, 3]).encode()
+        req = urllib.request.Request(self.base + "/v1/chat/completions", data=body,
+                                     headers={"Content-Type": "application/json"})
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=10)
+        self.assertEqual(ctx.exception.code, 400)
+
+    def test_unknown_post_path_is_404(self):
+        self.start(LLMResponse(content="ok"))
+        body = json.dumps({"messages": [{"role": "user", "content": "hi"}]}).encode()
+        req = urllib.request.Request(self.base + "/v1/not-a-route", data=body,
+                                     headers={"Content-Type": "application/json"})
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=10)
+        self.assertEqual(ctx.exception.code, 404)
+
+    def test_model_error_returns_500_and_keeps_server_alive(self):
+        class BoomLLM(ChatModel):
+            def chat(self, messages, tools=None, temperature=0.2):
+                raise RuntimeError("model exploded")
+
+        self.llm = BoomLLM()
+        self.httpd = build_server(self.llm, model_name="sojourner-test", port=0)
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        status, body = self.request("POST", "/v1/chat/completions",
+                                    {"messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(status, 500)
+        self.assertEqual(body["error"]["type"], "server_error")
+        self.assertIn("model exploded", body["error"]["message"])
+        # The server must stay alive for the next request.
+        status2, _ = self.request("GET", "/health")
+        self.assertEqual(status2, 200)
+
+    def test_analysis_pass_failure_degrades_to_empty(self):
+        class NoThinkLLM(ChatModel):
+            def __init__(self):
+                self.calls = 0
+
+            def chat(self, messages, tools=None, temperature=0.2):
+                self.calls += 1
+                if self.calls == 1:
+                    # main chat succeeds with no native reasoning -> triggers _analysis_pass
+                    return LLMResponse(content="final answer", reasoning="")
+                raise RuntimeError("analysis failed")
+
+        self.llm = NoThinkLLM()
+        self.httpd = build_server(self.llm, model_name="sojourner-test", port=0)
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        status, body = self.request("POST", "/v1/chat/completions",
+                                    {"messages": [{"role": "user", "content": "hi"}],
+                                     "deep_think": True})
+        self.assertEqual(status, 200)
+        # Analysis pass failed -> reasoning stays empty, and make_completion omits
+        # the reasoning_content key entirely (honest: no fabricated thinking trace).
+        self.assertNotIn("reasoning_content", body["choices"][0]["message"])
+        self.assertEqual(body["choices"][0]["message"]["content"], "final answer")
+        self.assertEqual(self.llm.calls, 2)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
