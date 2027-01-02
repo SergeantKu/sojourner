@@ -366,6 +366,24 @@ class ChatMultiSampleTests(unittest.TestCase):
         self.assertEqual(len(calls), 3)  # all samples tried
         self.assertIn("much longer reply", resp.content)
 
+    def test_seed_reseeds_each_attempt(self):
+        # When a seed is set, each sampling attempt calls manual_seed(seed+i) so
+        # the N candidates are reproducible yet distinct.
+        llm = self._bare()
+        llm.seed = 7
+        seeds = []
+        llm.torch = type("T", (), {
+            "manual_seed": lambda self, s: seeds.append(s),
+        })()
+        outputs = ["a", "b", "c"]
+
+        def fake_generate(encoded, sampling, anti_repeat=True):
+            return outputs[len(seeds) - 1]
+
+        llm._generate = fake_generate
+        llm.chat([{"role": "user", "content": "q"}], tools=None)
+        self.assertEqual(seeds, [7, 8, 9])  # seed+attempt for attempts 0,1,2
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
