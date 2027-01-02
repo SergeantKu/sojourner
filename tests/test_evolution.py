@@ -95,6 +95,25 @@ class VerificationTests(unittest.TestCase):
                 self.assertIn("<｜tool▁calls▁begin｜>", render_transcript(messages))
                 self.assertTrue(any(m.get("name") == "finish" for m in messages if m.get("role") == "tool"))
 
+    def test_replay_injects_reasoning_before_tool_calls(self):
+        # Assistant turns must carry a short "think before acting" content so the
+        # SFT pool teaches planning, not bare tool_calls (the R1 distillation's
+        # whole point). Non-empty, deterministic, and present before every call.
+        with tempfile.TemporaryDirectory() as tmp:
+            messages, _ = replay_spec(generate_specs(5, 1)[0], Path(tmp) / "ws")
+        assistants = [m for m in messages if m.get("role") == "assistant"]
+        self.assertTrue(assistants)
+        for message in assistants:
+            self.assertTrue(message.get("content", "").strip(),
+                            "assistant turn with tool_calls has empty reasoning")
+        # same spec -> identical reasoning (no RNG in the injected text)
+        with tempfile.TemporaryDirectory() as tmp2:
+            messages2, _ = replay_spec(generate_specs(5, 1)[0], Path(tmp2) / "ws")
+        self.assertEqual(
+            [m.get("content") for m in messages if m.get("role") == "assistant"],
+            [m.get("content") for m in messages2 if m.get("role") == "assistant"],
+        )
+
     def test_key_ignores_environment_noise(self):
         """Same task + same actions must dedup even with different tool outputs."""
         spec = generate_specs(9, 1)[0]

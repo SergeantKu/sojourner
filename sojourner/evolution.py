@@ -353,6 +353,31 @@ def curriculum(state_dir: Path | str, history_limit: int = 6) -> dict | None:
 # 2. verification by replaying actions through the real tool executor
 # --------------------------------------------------------------------------
 
+def _reason_for(name: str, args: dict) -> str:
+    """Deterministic, short 'think before acting' reasoning for a tool step.
+
+    Injected as the assistant ``content`` that precedes a tool call, so the SFT
+    pool teaches the model to *plan* rather than emit bare tool_calls. The text
+    is derived purely from the action (no RNG), keeping synthesis reproducible
+    and dedup stable. Kept terse and action-grounded so a 1.5B model can imitate
+    it without drifting into format theatre.
+    """
+    if name == "list_dir":
+        return f"I'll check what is already in '{args.get('path', '.')}' first."
+    if name == "read_file":
+        return f"I need to read '{args.get('path', '')}' before changing anything."
+    if name == "write_file":
+        return f"I'll write '{args.get('path', '')}' with the intended content."
+    if name == "edit_file":
+        return "I'll fix just the buggy line instead of rewriting the whole file."
+    if name == "run_shell":
+        cmd = str(args.get("command", "")).split("\n")[0]
+        return f"Now I'll run '{cmd}' to verify the result."
+    if name == "finish":
+        return "The task is done and verified; I'll report the outcome."
+    return "Proceeding with the next step."
+
+
 def replay_spec(spec: TaskSpec, workspace: Path) -> tuple[list[dict], dict]:
     """Replay the oracle actions and return (SFT transcript, verification report)."""
     workspace = Path(workspace)
@@ -367,7 +392,10 @@ def replay_spec(spec: TaskSpec, workspace: Path) -> tuple[list[dict], dict]:
         calls = [{"id": f"call_{i}", "type": "function",
                  "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}}
                 for i, (name, args) in enumerate(group, 1)]
-        messages.append({"role": "assistant", "content": "", "tool_calls": calls})
+        # A single reasoning line for the whole turn (group) so the model learns
+        # to think once then act, rather than a chain per call.
+        reasoning = _reason_for(group[0][0], group[0][1])
+        messages.append({"role": "assistant", "content": reasoning, "tool_calls": calls})
         for call, (name, args) in zip(calls, group):
             if name == "finish":
                 content = json.dumps({"ok": True, "output": str(args.get("summary", ""))},
