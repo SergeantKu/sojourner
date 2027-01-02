@@ -1510,8 +1510,12 @@ class WebHandler(BaseHTTPRequestHandler):
                 if choices:
                     delta = choices[0].get("delta") or {}
                     text += delta.get("content") or ""
-                    if delta.get("tool_calls"):
-                        tool_calls = delta["tool_calls"]
+                    # iter_chat_chunks emits tool_calls as a sibling of delta on
+                    # choices[0] (to keep the OpenAI delta shape unambiguous); the
+                    # standard delta.tool_calls position is also honoured.
+                    emitted = choices[0].get("tool_calls") or delta.get("tool_calls")
+                    if emitted:
+                        tool_calls = emitted
             message = {"role": "assistant", "content": text}
             if tool_calls:
                 message["tool_calls"] = tool_calls

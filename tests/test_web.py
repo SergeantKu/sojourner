@@ -1560,6 +1560,82 @@ class HandlerMethodTests(unittest.TestCase):
             h.do_DELETE()
         h.send_response.assert_called_once_with(401)
 
+    def test_chat_non_stream_accumulates_tool_calls(self):
+        from unittest import mock
+        h = self._handler()
+        h.public_host = False
+        captured = {}
+        h._json = mock.Mock(side_effect=lambda status, payload: captured.update(payload))
+        # iter_chat_chunks emits tool_calls as a sibling of delta on choices[0].
+        fake_chunks = [
+            {"choices": [{"delta": {"content": "我用工具查一下"}}]},
+            {"choices": [{"delta": {}, "tool_calls": [
+                {"function": {"name": "search"}, "id": "1"}]}]},
+            {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+        ]
+        payload = {"messages": [{"role": "user", "content": "hi"}], "stream": False}
+        with mock.patch.object(server, "resolve_backend", return_value=("demo", "", "", "m")), \
+             mock.patch.object(server, "iter_chat_chunks", return_value=iter(fake_chunks)):
+            h._chat(payload)
+        msg = captured["choices"][0]["message"]
+        self.assertEqual(msg["content"], "我用工具查一下")
+        self.assertEqual(msg["tool_calls"], [{"function": {"name": "search"}, "id": "1"}])
+
+    def test_chat_non_stream_error_chunk_returns_status(self):
+        from unittest import mock
+        h = self._handler()
+        h.public_host = False
+        h._json = mock.Mock()
+        fake_chunks = iter([{"error": {"message": "boom", "code": 429}}])
+        payload = {"messages": [{"role": "user", "content": "hi"}], "stream": False}
+        with mock.patch.object(server, "resolve_backend", return_value=("demo", "", "", "m")), \
+             mock.patch.object(server, "iter_chat_chunks", return_value=fake_chunks):
+            h._chat(payload)
+        h._json.assert_called_once_with(429, {"message": "boom", "code": 429})
+
+    def test_download_model_zip_streams_chunks(self):
+        from unittest import mock
+        h = self._handler()
+        h._head_only = False
+        h._begin_download = mock.Mock()
+        h.wfile = mock.Mock()
+        h._err = mock.Mock()
+        model_dir = "fake-dir"
+        with mock.patch.object(server.downloads, "resolve_download",
+                               return_value=("application/zip", (model_dir, "prefix"))), \
+             mock.patch.object(server.downloads, "model_zip_size", return_value=12345), \
+             mock.patch.object(server.downloads, "iter_model_zip",
+                               return_value=iter([b"chunk1", b"chunk2"])):
+            h._download("sojourner-1.5b-merged.zip")
+        h._begin_download.assert_called_once_with(200, 12345, "application/zip",
+                                                  "sojourner-1.5b-merged.zip")
+        self.assertEqual([c[0][0] for c in h.wfile.write.call_args_list],
+                         [b"chunk1", b"chunk2"])
+
+    def test_download_model_zip_head_skips_body(self):
+        from unittest import mock
+        h = self._handler()
+        h._head_only = True
+        h._begin_download = mock.Mock()
+        h.wfile = mock.Mock()
+        with mock.patch.object(server.downloads, "resolve_download",
+                               return_value=("application/zip", ("d", "p"))), \
+             mock.patch.object(server.downloads, "model_zip_size", return_value=10), \
+             mock.patch.object(server.downloads, "iter_model_zip",
+                               return_value=iter([b"x"])):
+            h._download("m.zip")
+        h._begin_download.assert_called_once()
+        h.wfile.write.assert_not_called()
+
+    def test_download_not_found_404(self):
+        from unittest import mock
+        h = self._handler()
+        h._err = mock.Mock()
+        with mock.patch.object(server.downloads, "resolve_download",
+                               side_effect=KeyError("nope")):
+            h._download("missing.zip")
+        h._err.assert_called_once_with(404, "download not found")
+
 
 if __name__ == "__main__":
     unittest.main()
