@@ -74,7 +74,11 @@ def make_completion(response: LLMResponse, model: str) -> dict:
             "message": message,
             "finish_reason": "tool_calls" if has_calls else "stop",
         }],
-        "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+        # Report real token counts when the backend supplies them (the local
+        # model does); OpenAI-compatible upstreams already carry a usage dict.
+        # Fall back to zeros so the field is always present and shaped right.
+        "usage": response.usage or {"prompt_tokens": 0, "completion_tokens": 0,
+                                    "total_tokens": 0},
     }
 
 

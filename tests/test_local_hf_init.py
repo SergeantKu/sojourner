@@ -47,10 +47,15 @@ class _FakeTokenizer:
         # EOS marker -> 2; anything else -> a deterministic dummy id.
         return 2 if token == native_format.EOS else 1
 
-    def __call__(self, text, return_tensors=None):
-        ids = [1, 2, 3]
-        out = {"input_ids": torch.tensor([ids])}
-        return out
+    def __call__(self, text, return_tensors=None, add_special_tokens=False):
+        # return_tensors path -> a BatchEncoding-like dict with a .to() method;
+        # the add_special_tokens path is used by _usage to count completion tokens.
+        if return_tensors:
+            class _Encoded(dict):
+                def to(self, device):
+                    return self
+            return _Encoded(input_ids=torch.tensor([[1, 2, 3]]))
+        return {"input_ids": [1, 2, 3]}
 
     def decode(self, new_tokens, skip_special_tokens=False):
         return "decoded"
@@ -193,6 +198,40 @@ class GenerateTests(unittest.TestCase):
         # 3 input tokens; generate returns 5 -> new_tokens = [4, 5].
         out = llm._generate(self._encoded(), sampling=False)
         self.assertEqual(out, "decoded")
+
+
+@unittest.skipUnless(HAS_TORCH, "torch not installed")
+class ChatUsageTests(unittest.TestCase):
+    """chat() reports real token counts so the zero-token claim is honest."""
+
+    def _llm(self, **kwargs):
+        mod, fake_tok, fake_net = _install_fake_transformers()
+        with mock.patch.dict(sys.modules, {"transformers": mod}):
+            llm = LocalHFLLM("checkpoints/m", **kwargs)
+        return llm, fake_tok, fake_net
+
+    def test_chat_populates_usage_with_real_token_counts(self):
+        llm, fake_tok, fake_net = self._llm()
+        # generate returns a [1, 5] tensor; the model output is parsed from the
+        # decoded string, whose token count is measured by re-encoding.
+        fake_net.generate = lambda **kw: torch.tensor([[1, 2, 3, 4, 5]])
+        resp = llm.chat([{"role": "user", "content": "hi"}])
+        usage = resp.usage
+        # prompt is encoded to [1, 3] (3 tokens); completion re-encoded to 3.
+        self.assertEqual(usage["prompt_tokens"], 3)
+        self.assertEqual(usage["completion_tokens"], 3)
+        self.assertEqual(usage["total_tokens"], 6)
+
+    def test_usage_counts_prompt_and_completion_separately(self):
+        llm, _, fake_net = self._llm()
+        fake_net.generate = lambda **kw: torch.tensor([[1, 2, 3, 4, 5]])
+        # _usage takes (prompt_ids, content); a [1, 4] prompt + "a" content.
+        class _Ids:
+            shape = (1, 4)
+        usage = llm._usage(_Ids(), "a")
+        self.assertEqual(usage["prompt_tokens"], 4)
+        self.assertGreater(usage["completion_tokens"], 0)
+        self.assertEqual(usage["total_tokens"], 4 + usage["completion_tokens"])
 
 
 if __name__ == "__main__":

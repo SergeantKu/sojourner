@@ -283,6 +283,16 @@ class ServeTests(unittest.TestCase):
         self.assertIsNone(with_call["choices"][0]["message"]["content"])
         self.assertEqual(with_call["choices"][0]["finish_reason"], "tool_calls")
 
+    def test_make_completion_passes_through_real_usage(self):
+        usage = {"prompt_tokens": 12, "completion_tokens": 8, "total_tokens": 20}
+        comp = make_completion(LLMResponse(content="hi", usage=usage), "m")
+        self.assertEqual(comp["usage"], usage)
+
+    def test_make_completion_falls_back_to_zero_usage(self):
+        comp = make_completion(LLMResponse(content="hi"), "m")
+        self.assertEqual(comp["usage"],
+                         {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0})
+
     def test_non_object_json_body_is_rejected(self):
         # A JSON body that is not an object (e.g. a bare list/string) must be a
         # 400, not a crash on payload.get().

@@ -119,10 +119,25 @@ class LocalHFLLM(ChatModel):
         new_tokens = generated[0][encoded["input_ids"].shape[1]:]
         return self.tokenizer.decode(new_tokens, skip_special_tokens=False)
 
+    def _usage(self, prompt_ids, content: str) -> dict:
+        """Real token counts for the OpenAI-style ``usage`` field.
+
+        The local backend bills nothing, but reporting the true token usage is
+        exactly what proves the "zero-token" claim is honest: clients can show
+        how many tokens a fully-local turn actually consumed.
+        """
+        prompt_tokens = int(prompt_ids.shape[1])
+        completion_tokens = len(self.tokenizer(
+            content or "", add_special_tokens=False)["input_ids"])
+        return {"prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": prompt_tokens + completion_tokens}
+
     def chat(self, messages: list[dict], tools: list[dict] | None = None,
              temperature: float = 0.2) -> LLMResponse:
         prompt = render_transcript(messages, add_generation_prompt=True)
         encoded = self.tokenizer(prompt, return_tensors="pt").to(self.net.device)
+        prompt_ids = encoded["input_ids"]
         # structured generation repeats template markers every step — never
         # anti-repeat it; the tuning is for plain chat only
         anti_repeat = tools is None
@@ -133,7 +148,8 @@ class LocalHFLLM(ChatModel):
             if self.samples <= 1:
                 reasoning, content, calls = parse_assistant_output(
                     self._generate(encoded, sampling=False, anti_repeat=anti_repeat))
-                return LLMResponse(content=content, tool_calls=calls, reasoning=reasoning)
+                return LLMResponse(content=content, tool_calls=calls, reasoning=reasoning,
+                                   usage=self._usage(prompt_ids, content))
 
             responses: list[LLMResponse] = []
             for attempt in range(self.samples):
@@ -141,7 +157,8 @@ class LocalHFLLM(ChatModel):
                     self.torch.manual_seed(self.seed + attempt)
                 reasoning, content, calls = parse_assistant_output(
                     self._generate(encoded, sampling=True, anti_repeat=anti_repeat))
-                response = LLMResponse(content=content, tool_calls=calls, reasoning=reasoning)
+                response = LLMResponse(content=content, tool_calls=calls, reasoning=reasoning,
+                                       usage=self._usage(prompt_ids, content))
                 responses.append(response)
                 if calls:  # first candidate with a valid tool call is good enough
                     break

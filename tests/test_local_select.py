@@ -55,11 +55,21 @@ class InferenceLockTests(unittest.TestCase):
 
         llm._generate = fake_generate
 
+        class _Ids:
+            shape = (1, 3)
+
         class FakeEncoded(dict):
             def to(self, device):
                 return self
 
-        llm.tokenizer = type("T", (), {"__call__": lambda self, p, return_tensors: FakeEncoded(input_ids=[1])})()
+        def _fake_tok(p, return_tensors=None, add_special_tokens=False):
+            # return_tensors path -> a dict with .shape input_ids; the
+            # add_special_tokens path (usage counting) -> a plain list of ids.
+            if return_tensors:
+                return FakeEncoded(input_ids=_Ids())
+            return {"input_ids": [1, 2]}
+
+        llm.tokenizer = type("T", (), {"__call__": staticmethod(_fake_tok)})()
         llm.net = type("N", (), {"device": "cpu"})()
         llm.torch = type("T2", (), {"no_grad": lambda: __import__("contextlib").nullcontext(),
                                     "manual_seed": lambda s: None})()
@@ -322,11 +332,19 @@ class ChatMultiSampleTests(unittest.TestCase):
         llm.seed = None
         llm.torch = type("T", (), {"manual_seed": lambda s: None})()
 
+        class _Ids:
+            shape = (1, 3)
+
         class FakeEncoded(dict):
             def to(self, device):
                 return self
 
-        llm.tokenizer = type("T", (), {"__call__": lambda self, p, return_tensors: FakeEncoded(input_ids=[1])})()
+        def _fake_tok(p, return_tensors=None, add_special_tokens=False):
+            if return_tensors:
+                return FakeEncoded(input_ids=_Ids())
+            return {"input_ids": [1, 2]}
+
+        llm.tokenizer = type("T", (), {"__call__": staticmethod(_fake_tok)})()
         llm.net = type("N", (), {"device": "cpu"})()
         return llm
 
