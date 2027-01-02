@@ -166,5 +166,8 @@ class Agent:
         tool_indexes = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
         for index in tool_indexes[:-3]:
             if len(messages[index].get("content", "")) > 120:
-                messages[index]["content"] = ('{"ok": true, "output": '
-                                              '"[older tool output omitted to save context]"}')
+                # Honesty: the original tool result is dropped, so we must NOT
+                # claim it succeeded. Mark it unknown so the model re-checks
+                # instead of trusting a phantom "ok: true".
+                messages[index]["content"] = ('{"ok": false, "output": '
+                                              '"[older tool output omitted; re-run the tool to verify]"}')

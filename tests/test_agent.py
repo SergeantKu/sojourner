@@ -194,8 +194,13 @@ class AgentTests(unittest.TestCase):
         result = agent.run("read repeatedly")
         self.assertTrue(result.success)
         last_seen_tools = [m for m in llm.seen[-1] if m["role"] == "tool"]
-        self.assertIn("omitted to save context", last_seen_tools[0]["content"])
-        self.assertNotIn("omitted to save context", last_seen_tools[-1]["content"])
+        self.assertIn("omitted", last_seen_tools[0]["content"])
+        self.assertNotIn("omitted", last_seen_tools[-1]["content"])
+        # Honesty: a compacted tool result must NOT claim ok:true — the real
+        # result is gone, so it is marked ok:false to force a re-check.
+        import json as _json
+        compacted = _json.loads(last_seen_tools[0]["content"])
+        self.assertFalse(compacted["ok"])
 
 
 if __name__ == "__main__":
