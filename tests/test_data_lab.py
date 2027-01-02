@@ -253,6 +253,23 @@ class SandboxTests(unittest.TestCase):
         self.assertIsNone(data_lab._windows_job_runner(-1))
 
     @unittest.skipUnless(os.name == "nt", "Windows Job Object path")
+    def test_windows_job_runner_returns_none_when_ctypes_import_fails(self):
+        # If ctypes itself cannot be imported (exotic/no-stdlib builds), the
+        # wrapper must degrade to None so run_python falls back to plain
+        # subprocess.run instead of crashing on the import.
+        from unittest import mock
+        import builtins
+        real_import = builtins.__import__
+
+        def fake_import(name, *a, **k):
+            if name == "ctypes" or name.startswith("ctypes."):
+                raise ImportError("ctypes unavailable")
+            return real_import(name, *a, **k)
+
+        with mock.patch.object(builtins, "__import__", side_effect=fake_import):
+            self.assertIsNone(data_lab._windows_job_runner(512))
+
+    @unittest.skipUnless(os.name == "nt", "Windows Job Object path")
     def test_windows_job_runner_falls_back_when_handle_is_null(self):
         # When CreateJobObjectW returns a null handle (kernel refuses to create
         # the object), the runner must transparently fall back to a plain
@@ -887,6 +904,48 @@ class RunPythonBranchTests(unittest.TestCase):
             out = data_lab.run_python("result = 1", ["a"], [{"a": "1"}])
         self.assertIn("内存上限", out["error"])
         self.assertIn("signal 9", out["error"])
+
+    def test_posix_setrlimit_branch_builds_preexec(self):
+        # The POSIX-only preexec_fn clamps CPU / file-size / address-space
+        # limits in the child. It is unreachable on Windows (os.name == "nt"),
+        # but it is real contract logic on Linux: verify it is constructed and
+        # wired into subprocess.run when the platform exposes setrlimit.
+        from unittest import mock
+        import sys as _sys
+        import types
+
+        fake_resource = types.ModuleType("resource")
+        fake_resource.RLIMIT_CPU = 0
+        fake_resource.RLIMIT_FSIZE = 1
+        fake_resource.RLIMIT_AS = 9
+        fake_resource.setrlimit = mock.Mock()
+
+        # subprocess.run captures preexec_fn; we invoke it to assert the limits.
+        captured = {}
+
+        def fake_run(args, **kwargs):
+            captured.update(kwargs)
+            return mock.Mock(returncode=0, stdout="@@ignore@@", stderr="")
+
+        with mock.patch.dict(_sys.modules, {"resource": fake_resource}), \
+             mock.patch.object(data_lab.os, "name", "posix"), \
+             mock.patch.object(data_lab.os, "setrlimit", create=True), \
+             mock.patch.object(data_lab, "_windows_job_runner", return_value=None), \
+             mock.patch.object(data_lab.subprocess, "run", side_effect=fake_run):
+            data_lab.run_python("result = 1", ["a"], [{"a": "1"}], timeout=3)
+
+        preexec = captured.get("preexec_fn")
+        self.assertIsNotNone(preexec)
+        preexec()
+        calls = fake_resource.setrlimit.call_args_list
+        # CPU, FSIZE, AS — three distinct resource limits are enforced.
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(calls[0][0][0], fake_resource.RLIMIT_CPU)
+        self.assertEqual(calls[1][0][0], fake_resource.RLIMIT_FSIZE)
+        self.assertEqual(calls[2][0][0], fake_resource.RLIMIT_AS)
+        # Address-space ceiling is CODE_MEMORY_MIB * 1 MiB on both bounds.
+        as_bytes = data_lab.CODE_MEMORY_MIB * 1024 * 1024
+        self.assertEqual(calls[2][0][1], (as_bytes, as_bytes))
 
     def test_nonzero_exit_surfaces_stderr(self):
         from unittest import mock
