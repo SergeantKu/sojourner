@@ -264,5 +264,149 @@ class StatusAndCancelTests(unittest.TestCase):
                 m.start({"mode": "dry-run"})
 
 
+    def test_stats_skips_non_dict_history_entries(self):
+        import json as _json
+        with tempfile.TemporaryDirectory() as tmp:
+            m = ej.EvolutionManager(root=Path(tmp), enabled=True)
+            m.state_dir().mkdir(parents=True, exist_ok=True)
+            # A malformed history entry (a bare scalar instead of an object) must
+            # be skipped rather than crashing the aggregation.
+            (m.state_dir() / "history.jsonl").write_text(
+                _json.dumps(42) + "\n" +
+                _json.dumps({"decision": {"promoted": True},
+                             "synthesis": {"per_builder": {"a": {"verified": 3, "generated": 4}}}}) + "\n",
+                encoding="utf-8")
+            st = m.stats()
+            self.assertEqual(st["promotions"], 1)
+            self.assertEqual(st["full_cycles"], 1)
+            self.assertEqual(st["per_builder"]["a"]["verified"], 3)
+
+
+class AppendLogTests(unittest.TestCase):
+    def test_append_truncates_lines_to_max(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            m = ej.EvolutionManager(root=Path(tmp), enabled=True)
+            m.jobs["j"] = {"id": "j", "lines": []}
+            # Append more than MAX_LOG_LINES lines in one go; the buffer is kept
+            # to the tail MAX_LOG_LINES lines.
+            m._append("j", "\n".join(f"line{i}" for i in range(ej.MAX_LOG_LINES + 50)))
+            self.assertEqual(len(m.jobs["j"]["lines"]), ej.MAX_LOG_LINES)
+            self.assertEqual(m.jobs["j"]["lines"][-1], f"line{ej.MAX_LOG_LINES + 49}")
+
+    def test_append_long_single_line_is_capped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            m = ej.EvolutionManager(root=Path(tmp), enabled=True)
+            m.jobs["j"] = {"id": "j", "lines": []}
+            m._append("j", "x" * 1000)
+            self.assertLessEqual(len(m.jobs["j"]["lines"][0]), 500)
+
+
+class StartCancelEdgeTests(unittest.TestCase):
+    def _manager(self, tmp):
+        return ej.EvolutionManager(root=Path(tmp), enabled=True)
+
+    def test_start_rejects_when_job_already_running(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            m = self._manager(tmp)
+            m.jobs["existing"] = {"id": "existing", "status": "running"}
+            with mock.patch.object(ej.threading, "Thread") as th:
+                with self.assertRaises(RuntimeError):
+                    m.start({"mode": "dry-run"})
+            th.assert_not_called()
+
+    def test_start_endless_clears_stale_stop_file(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            m = self._manager(tmp)
+            # A stale STOP file exists from a previous killed endless run.
+            m.state_dir().mkdir(parents=True, exist_ok=True)
+            (m.state_dir() / ej.STOP_FILE).write_text("stale", encoding="utf-8")
+            with mock.patch.object(ej.threading, "Thread") as th:
+                m.start({"mode": "endless"})
+            self.assertFalse((m.state_dir() / ej.STOP_FILE).exists())
+
+    def test_start_endless_stop_unlink_oserror_is_ignored(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            m = self._manager(tmp)
+            with mock.patch.object(ej.threading, "Thread") as th, \
+                 mock.patch.object(Path, "unlink", side_effect=OSError("boom")):
+                # The OSError from unlinking a missing STOP file must not abort.
+                m.start({"mode": "endless"})
+            # start completed (job created + thread spawned).
+            self.assertEqual(len(m.jobs), 1)
+
+    def test_execute_launch_failure_records_error(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            m = self._manager(tmp)
+            m.jobs["j"] = {"id": "j", "status": "running", "lines": [],
+                           "exit_code": None, "finished": None, "result": None}
+            with mock.patch.object(ej.subprocess, "Popen",
+                                   side_effect=OSError("no such binary")):
+                m._execute("j", ["bogus-cmd"])
+            self.assertEqual(m.jobs["j"]["exit_code"], -1)
+            self.assertEqual(m.jobs["j"]["status"], "failed")
+            self.assertTrue(any("任务启动失败" in l for l in m.jobs["j"]["lines"]))
+
+    def test_cancel_returns_early_when_proc_finished(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            m = self._manager(tmp)
+            m.jobs["j"] = {"id": "j", "status": "running", "lines": []}
+            proc = unittest.mock.Mock()
+            proc.poll.return_value = 0  # already finished
+            m._proc = proc
+            result = m.cancel("j")
+            self.assertEqual(result["status"], "cancelled")
+            proc.terminate.assert_not_called()
+
+    def test_cancel_terminates_and_kills_on_timeout(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            m = self._manager(tmp)
+            m.jobs["j"] = {"id": "j", "status": "running", "mode": "dry-run",
+                           "lines": []}
+            proc = unittest.mock.Mock()
+            proc.poll.return_value = None  # still running
+            proc.wait.side_effect = ej.subprocess.TimeoutExpired(cmd="x", timeout=4)
+            m._proc = proc
+            result = m.cancel("j")
+            self.assertEqual(result["status"], "cancelled")
+            proc.terminate.assert_called_once()
+            proc.kill.assert_called_once()
+
+    def test_cancel_endless_writes_stop_file_and_waits(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            m = self._manager(tmp)
+            m.jobs["j"] = {"id": "j", "status": "running", "mode": "endless",
+                           "lines": []}
+            proc = unittest.mock.Mock()
+            proc.poll.return_value = None
+            proc.wait.return_value = 0  # stops promptly
+            m._proc = proc
+            result = m.cancel("j")
+            self.assertEqual(result["status"], "cancelled")
+            self.assertTrue((m.state_dir() / ej.STOP_FILE).exists())
+            proc.terminate.assert_not_called()  # endless uses graceful STOP, not terminate
+
+    def test_cancel_endless_stop_write_oserror_falls_through(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            m = self._manager(tmp)
+            m.jobs["j"] = {"id": "j", "status": "running", "mode": "endless",
+                           "lines": []}
+            proc = unittest.mock.Mock()
+            proc.poll.return_value = None
+            proc.wait.return_value = 0
+            m._proc = proc
+            # Simulate STOP-file write failing; cancel still completes.
+            with mock.patch.object(Path, "write_text", side_effect=OSError("readonly")):
+                m.cancel("j")
+            self.assertEqual(m.jobs["j"]["status"], "cancelled")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

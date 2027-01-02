@@ -131,6 +131,46 @@ class RateLimiterTests(unittest.TestCase):
         # local proxy: first forwarded hop is used
         self.assertEqual(security.client_ip(H2()), "6.6.6.6")
 
+    def test_client_ip_non_ip_peer_returned_verbatim(self):
+        # A peer address that is not a valid IP (e.g. a unix-socket-style name
+        # or a garbled string) must be returned as-is rather than crashing.
+        class H:
+            client_address = ("not-an-ip", 0)
+            headers = {}
+        self.assertEqual(security.client_ip(H()), "not-an-ip")
+
+    def test_client_ip_empty_peer_defaults_to_unspecified(self):
+        class H:
+            client_address = ("", 0)
+            headers = {}
+        self.assertEqual(security.client_ip(H()), "0.0.0.0")
+
+    def test_prune_drops_stale_buckets_beyond_limit(self):
+        # Once more than 4096 keys accumulate, stale buckets (old last-refill
+        # timestamp) are evicted to bound memory. Drive the clock to make every
+        # existing key look stale, then confirm the dict shrinks.
+        from unittest import mock
+        rl = security.RateLimiter(rate=1.0, capacity=1)
+        rl._buckets = {str(i): (0.0, 0.0) for i in range(4097)}
+        with mock.patch.object(security.time, "monotonic", return_value=1e9):
+            rl.allow("new")
+        # All 4097 stale keys are evicted; only the new one remains.
+        self.assertLessEqual(len(rl._buckets), 2)
+        self.assertIn("new", rl._buckets)
+
+
+class EmptyHostTests(unittest.TestCase):
+    def test_is_public_host_empty(self):
+        self.assertFalse(security.is_public_host(""))
+        self.assertFalse(security.is_public_host("   "))
+        self.assertFalse(security.is_public_host(None))
+
+    def test_safe_url_empty_host(self):
+        # A URL whose parsed hostname is empty (e.g. scheme-only) is rejected.
+        self.assertFalse(security.safe_url("http://"))
+        self.assertFalse(security.safe_url("https:///path"))
+        self.assertFalse(security.safe_url(""))
+
 
 class HostValidationTests(unittest.TestCase):
     def test_resolve_backend_blocks_metadata_custom_api(self):
