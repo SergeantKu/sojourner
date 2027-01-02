@@ -1791,6 +1791,168 @@ class HandlerMethodTests(unittest.TestCase):
         h._data_upload()
         h._err.assert_called_once_with(400, "invalid Content-Length")
 
+    # ------------------------------------------------------------------
+    # Rate-limit early-return branches inside do_POST
+    # ------------------------------------------------------------------
+
+    def test_post_rate_limited_buckets_return_early(self):
+        from unittest import mock
+        # A rate-limited bucket must short-circuit do_POST *before* any payload
+        # parsing or downstream handler runs.  Each branch is exercised with a
+        # limiter that denies the client.
+        deny = mock.Mock()
+        deny.allow.return_value = False
+        buckets_and_paths = [
+            ("upload", "/api/data/upload"),
+            ("search", "/api/search"),
+            ("evolution", "/api/evolution"),
+            ("chat", "/api/chat"),
+            ("run", "/api/data/run"),
+        ]
+        for bucket, path in buckets_and_paths:
+            h = self._handler()
+            h.path = path
+            h.public_host = False
+            h.send_response = mock.Mock()
+            h.send_header = mock.Mock()
+            h.end_headers = mock.Mock()
+            h._security_headers = mock.Mock(return_value={})
+            h._body = mock.Mock(return_value={})
+            # The downstream effect we assert is *not* called:
+            h._data_upload = mock.Mock()
+            h._chat = mock.Mock()
+            h._data_dataset_post = mock.Mock()
+            with mock.patch.object(server.WebHandler, "_limiters",
+                                   return_value={bucket: deny}):
+                h.do_POST()
+            h.send_response.assert_called_once_with(429)
+            # No downstream handler ran for this bucket.
+            if bucket == "upload":
+                h._data_upload.assert_not_called()
+            elif bucket == "chat":
+                h._chat.assert_not_called()
+            elif bucket == "run":
+                h._data_dataset_post.assert_not_called()
+
+    def test_post_rate_limited_sft_import(self):
+        from unittest import mock
+        deny = mock.Mock()
+        deny.allow.return_value = False
+        h = self._handler()
+        h.path = "/api/evolution/sft-import"
+        h.public_host = False
+        h.send_response = mock.Mock()
+        h.send_header = mock.Mock()
+        h.end_headers = mock.Mock()
+        h._security_headers = mock.Mock(return_value={})
+        h._body = mock.Mock(return_value={"records": []})
+        h.evolution = mock.Mock()
+        with mock.patch.object(server.WebHandler, "_limiters",
+                               return_value={"evolution": deny}):
+            h.do_POST()
+        h.send_response.assert_called_once_with(429)
+        h.evolution.import_sft.assert_not_called()
+
+    # ------------------------------------------------------------------
+    # _stream_file range seek and length cap
+    # ------------------------------------------------------------------
+
+    def test_stream_file_seeks_when_start_nonzero(self):
+        from unittest import mock
+        h = self._handler()
+        h._head_only = False
+        h.wfile = mock.Mock()
+        raw = b"0123456789abcdef"
+        # A real file handle so seek()/read() behave; use a temp file instead of
+        # a mock to keep the loop honest.
+        with tempfile.NamedTemporaryFile(delete=False) as tf:
+            tf.write(raw)
+            tmp_path = Path(tf.name)
+        try:
+            h._stream_file(tmp_path, start=5, length=5)
+        finally:
+            tmp_path.unlink()
+        # Only bytes [5:10] = b"56789" were written, in order.
+        written = b"".join(c[0][0] for c in h.wfile.write.call_args_list)
+        self.assertEqual(written, b"56789")
+
+    def test_stream_file_head_only_returns_without_io(self):
+        from unittest import mock
+        h = self._handler()
+        h._head_only = True
+        h.wfile = mock.Mock()
+        with tempfile.NamedTemporaryFile(delete=False) as tf:
+            tf.write(b"abc")
+            tmp_path = Path(tf.name)
+        try:
+            h._stream_file(tmp_path)
+        finally:
+            tmp_path.unlink()
+        h.wfile.write.assert_not_called()
+
+    # ------------------------------------------------------------------
+    # _download 416 range-not-satisfiable branch
+    # ------------------------------------------------------------------
+
+    def test_download_range_invalid_returns_416(self):
+        from unittest import mock
+        h = self._handler()
+        h._head_only = False
+        h.headers["Range"] = "bytes=999-"
+        h._begin_download = mock.Mock()
+        h._err = mock.Mock()
+        with tempfile.NamedTemporaryFile(delete=False) as tf:
+            tf.write(b"hello")
+            tmp_path = Path(tf.name)
+        try:
+            with mock.patch.object(server.downloads, "resolve_download",
+                                   return_value=("text/plain", tmp_path)):
+                h._download("f.txt")
+        finally:
+            tmp_path.unlink()
+        h._begin_download.assert_called_once_with(
+            416, 0, "text/plain", "f.txt", accept_ranges=True,
+            content_range="bytes */5")
+
+    def test_download_range_partial_returns_206(self):
+        from unittest import mock
+        h = self._handler()
+        h._head_only = False
+        h.headers["Range"] = "bytes=1-3"
+        h._begin_download = mock.Mock()
+        h.wfile = mock.Mock()
+        with tempfile.NamedTemporaryFile(delete=False) as tf:
+            tf.write(b"hello")
+            tmp_path = Path(tf.name)
+        try:
+            with mock.patch.object(server.downloads, "resolve_download",
+                                   return_value=("text/plain", tmp_path)):
+                h._download("f.txt")
+        finally:
+            tmp_path.unlink()
+        h._begin_download.assert_called_once_with(
+            206, 3, "text/plain", "f.txt", accept_ranges=True,
+            content_range="bytes 1-3/5")
+        self.assertEqual(b"".join(c[0][0] for c in h.wfile.write.call_args_list), b"ell")
+
+    # ------------------------------------------------------------------
+    # _static 404 branch (file not found)
+    # ------------------------------------------------------------------
+
+    def test_static_missing_file_is_404(self):
+        from unittest import mock
+        h = self._handler()
+        h._err = mock.Mock()
+        h._static("does-not-exist.css")
+        h._err.assert_called_once_with(404, "file not found")
+
+    def test_static_forbidden_traversal_is_403(self):
+        from unittest import mock
+        h = self._handler()
+        h._err = mock.Mock()
+        h._static("../server.py")
+        h._err.assert_called_once_with(403, "forbidden")
+
 
 if __name__ == "__main__":
     unittest.main()
