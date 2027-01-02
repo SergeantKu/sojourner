@@ -43,6 +43,23 @@ def _truncate(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
     return text[:limit] + f"\n...[truncated {len(text) - limit} chars]"
 
 
+def _as_bool(value) -> bool:
+    """Parse a model-supplied boolean, tolerating JSON string forms.
+
+    OpenAI tool calls occasionally deliver booleans as the strings "true" /
+    "false" (or mixed case). A bare ``bool(value)`` would treat "false" as
+    truthy and silently invert the flag; this coerces the common spellings and
+    falls back to plain truthiness only for genuinely ambiguous input.
+    """
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("true", "1", "yes", "on"):
+            return True
+        if low in ("false", "0", "no", "off", ""):
+            return False
+    return bool(value)
+
+
 # --------------------------------------------------------------------------
 # handlers
 # --------------------------------------------------------------------------
@@ -85,6 +102,10 @@ def _edit_file(ctx: ToolContext, path: str, old: str, new: str,
     if not target.is_file():
         return ToolResult(False, f"file not found: {path}")
     text = target.read_text(encoding="utf-8", errors="replace")
+    # The model may emit the boolean as a JSON string ("false"/"true"), and a
+    # non-empty string is truthy in Python — so "false" would silently flip to
+    # replace-all and rewrite every occurrence. Parse it strictly instead.
+    replace_all = _as_bool(replace_all)
     hits = text.count(old)
     if hits == 0:
         return ToolResult(False, "old text not found; read the file again and copy it exactly")

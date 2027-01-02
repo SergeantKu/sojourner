@@ -160,6 +160,23 @@ class ToolTests(unittest.TestCase):
         self.assertTrue(result.ok)
         self.assertEqual((self.ws / "a.txt").read_text(encoding="utf-8"), "y y y")
 
+    def test_edit_replace_all_accepts_string_false(self):
+        # A model may emit the boolean as the JSON string "false"; it must NOT
+        # be treated as truthy (which would replace every occurrence).
+        (self.ws / "a.txt").write_text("x x x", encoding="utf-8")
+        result = execute("edit_file", {"path": "a.txt", "old": "x", "new": "y",
+                                       "replace_all": "false"}, self.ctx)
+        self.assertFalse(result.ok)  # 3 hits, not replace-all -> rejected
+        self.assertIn("matches 3 times", result.output)
+        self.assertEqual((self.ws / "a.txt").read_text(encoding="utf-8"), "x x x")
+
+    def test_edit_replace_all_accepts_string_true(self):
+        (self.ws / "a.txt").write_text("x x x", encoding="utf-8")
+        result = execute("edit_file", {"path": "a.txt", "old": "x", "new": "y",
+                                       "replace_all": "true"}, self.ctx)
+        self.assertTrue(result.ok)
+        self.assertEqual((self.ws / "a.txt").read_text(encoding="utf-8"), "y y y")
+
     def test_list_dir_empty(self):
         result = execute("list_dir", {"path": "."}, self.ctx)
         self.assertTrue(result.ok)
