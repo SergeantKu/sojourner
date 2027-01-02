@@ -273,6 +273,42 @@ class TrainGrpoUpdateTests(unittest.TestCase):
         grads = [float(new_logprobs[0][0].grad), float(new_logprobs[1][0].grad)]
         self.assertTrue(any(g != 0.0 for g in grads))
 
+    def test_no_torch_returns_numeric_loss_without_stepping(self):
+        """Without torch the step degrades to a numeric loss and no optimizer call.
+
+        ``grpo_update`` imports torch lazily; when it is unavailable (the CI
+        ``--no-deps`` environment, or any offline caller), the function must still
+        return the *numeric* GRPO loss — so the maths stays verifiable — but must
+        not touch the optimizer, since there is no differentiable graph to step.
+        """
+        import sys
+        from unittest import mock
+        from train.train_grpo import grpo_update
+
+        class TrackingOpt:
+            def __init__(self):
+                self.zero_grad_calls = 0
+                self.step_calls = 0
+
+            def zero_grad(self):
+                self.zero_grad_calls += 1
+
+            def step(self):
+                self.step_calls += 1
+
+        opt = TrackingOpt()
+        groups = [[{"reward": 1.0, "logprob": -1.0},
+                   {"reward": 0.0, "logprob": -1.1}]]
+        # Setting sys.modules["torch"] to None makes the lazy `import torch`
+        # raise ImportError, hitting the documented no-torch fallback.
+        with mock.patch.dict(sys.modules, {"torch": None}):
+            loss = grpo_update(groups, opt, 0.2, 0.0, None,
+                               new_logprobs=[[-1.3, -0.8]])
+        self.assertIsInstance(loss, float)
+        self.assertNotEqual(loss, 0.0)          # numeric loss still computed
+        self.assertEqual(opt.zero_grad_calls, 0)  # optimizer untouched
+        self.assertEqual(opt.step_calls, 0)
+
 
 class ScoreSequenceValidationTests(unittest.TestCase):
     """The log-prob scorer rejects non-assistant final turns without a model."""

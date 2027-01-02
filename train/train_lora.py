@@ -128,6 +128,30 @@ def encode_example(tokenizer, messages: list[dict], max_len: int,
     return list(ids), list(ids)
 
 
+def collate_batch(features: list[dict], pad_token_id: int, torch) -> dict:
+    """Right-pad a variable-length batch into ``{input_ids, labels, attention_mask}``.
+
+    Every sequence is padded to the batch's widest length with ``pad_token_id``;
+    labels are padded with ``-100`` (so padded positions contribute no loss) and
+    the attention mask marks real tokens ``1`` / padding ``0``. Extracted from
+    ``main()`` so the padding contract is unit-testable without a running
+    ``Trainer`` — ``torch`` is passed in so the tensor construction works with a
+    stub in offline tests.
+    """
+    widest = max(len(f["input_ids"]) for f in features)
+    input_ids, labels, attention = [], [], []
+    for f in features:
+        pad = widest - len(f["input_ids"])
+        input_ids.append(f["input_ids"] + [pad_token_id] * pad)
+        labels.append(f["labels"] + [-100] * pad)
+        attention.append([1] * len(f["input_ids"]) + [0] * pad)
+    return {
+        "input_ids": torch.tensor(input_ids, dtype=torch.long),
+        "labels": torch.tensor(labels, dtype=torch.long),
+        "attention_mask": torch.tensor(attention, dtype=torch.long),
+    }
+
+
 class BestAdapterSaver:
     """Save the adapter whenever eval_loss improves (no checkpoint rotation/deletion).
 
@@ -259,18 +283,7 @@ def main() -> int:
     print(f"trainable params: {trainable:,} / {total:,} ({100 * trainable / max(total, 1):.2f}%)")
 
     def collate(features: list[dict]) -> dict:
-        widest = max(len(f["input_ids"]) for f in features)
-        input_ids, labels, attention = [], [], []
-        for f in features:
-            pad = widest - len(f["input_ids"])
-            input_ids.append(f["input_ids"] + [tokenizer.pad_token_id] * pad)
-            labels.append(f["labels"] + [-100] * pad)
-            attention.append([1] * len(f["input_ids"]) + [0] * pad)
-        return {
-            "input_ids": torch.tensor(input_ids, dtype=torch.long),
-            "labels": torch.tensor(labels, dtype=torch.long),
-            "attention_mask": torch.tensor(attention, dtype=torch.long),
-        }
+        return collate_batch(features, tokenizer.pad_token_id, torch)
 
     output = Path(args.output)
     if not output.is_absolute():

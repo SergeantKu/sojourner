@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT))
 
 from train.train_lora import (  # noqa: E402
     BestAdapterSaver,
+    collate_batch,
     encode_example,
     parse_args,
     render_text,
@@ -188,6 +189,67 @@ class EncodeExampleTests(unittest.TestCase):
         msgs = [{"role": "user", "content": "abcdefghij"}]
         ids, labels = encode_example(tok, msgs, 5, assistant_only=False)
         self.assertLessEqual(len(ids), 5)
+
+
+class CollateBatchTests(unittest.TestCase):
+    """Dynamic right-padding of a variable-length batch, offline.
+
+    ``collate_batch`` builds ``{input_ids, labels, attention_mask}`` tensors for
+    a ``Trainer``; here ``torch`` is a tiny stub that records the nested lists
+    passed to ``torch.tensor``, so the padding contract is asserted exactly
+    without real tensors.
+    """
+
+    class _StubTorch:
+        long = "long"
+
+        def __init__(self):
+            self.tensors = []
+
+        def tensor(self, data, dtype=None):
+            self.tensors.append((data, dtype))
+            return (data, dtype)
+
+    def _batch(self):
+        # Two examples of unequal length: 3 and 5 tokens.
+        return [
+            {"input_ids": [1, 2, 3], "labels": [1, 2, 3]},
+            {"input_ids": [4, 5, 6, 7, 8], "labels": [4, 5, 6, 7, 8]},
+        ]
+
+    def test_right_pads_to_widest_length(self):
+        torch = self._StubTorch()
+        out = collate_batch(self._batch(), pad_token_id=0, torch=torch)
+        input_ids = torch.tensors[0][0]
+        self.assertEqual([len(row) for row in input_ids], [5, 5])  # both padded to 5
+        self.assertEqual(input_ids[0], [1, 2, 3, 0, 0])            # pad on the right
+        self.assertEqual(input_ids[1], [4, 5, 6, 7, 8])            # widest unchanged
+
+    def test_labels_padded_with_minus_100(self):
+        torch = self._StubTorch()
+        out = collate_batch(self._batch(), pad_token_id=0, torch=torch)
+        labels = torch.tensors[1][0]
+        self.assertEqual(labels[0], [1, 2, 3, -100, -100])  # padded labels ignored
+        self.assertEqual(labels[1], [4, 5, 6, 7, 8])
+
+    def test_attention_mask_marks_padding_zero(self):
+        torch = self._StubTorch()
+        out = collate_batch(self._batch(), pad_token_id=0, torch=torch)
+        attention = torch.tensors[2][0]
+        self.assertEqual(attention[0], [1, 1, 1, 0, 0])   # real=1, padding=0
+        self.assertEqual(attention[1], [1, 1, 1, 1, 1])
+
+    def test_uses_given_pad_token_id(self):
+        torch = self._StubTorch()
+        out = collate_batch(self._batch(), pad_token_id=7, torch=torch)
+        input_ids = torch.tensors[0][0]
+        self.assertEqual(input_ids[0][-1], 7)  # padded with the caller's id
+
+    def test_single_example_is_unchanged(self):
+        torch = self._StubTorch()
+        batch = [{"input_ids": [9, 9], "labels": [9, 9]}]
+        out = collate_batch(batch, pad_token_id=0, torch=torch)
+        self.assertEqual(torch.tensors[0][0], [[9, 9]])  # no padding needed
 
 
 class BestAdapterSaverTests(unittest.TestCase):
