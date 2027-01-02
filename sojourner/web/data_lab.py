@@ -387,7 +387,7 @@ def _quantile(sorted_vals: list[float], q: float) -> float:
     if not sorted_vals:
         return 0.0
     pos = (len(sorted_vals) - 1) * q
-    lo, hi = int(math.floor(pos)), int(math.ceil(pos))
+    lo, hi = math.floor(pos), math.ceil(pos)
     return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * (pos - lo)
 
 

@@ -17,9 +17,9 @@ import time
 import urllib.parse
 import zipfile
 import zlib
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator
 
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = "0.1.0"
@@ -239,9 +239,7 @@ def _should_skip(rel: Path) -> bool:
         return True
     if rel.name in EXCLUDED_FILES:
         return True
-    if rel.name.endswith(EXCLUDED_SUFFIXES):
-        return True
-    return False
+    return bool(rel.name.endswith(EXCLUDED_SUFFIXES))
 
 
 def build_source_zip(root: Path = ROOT, dest: Path | None = None) -> Path:

@@ -397,9 +397,9 @@ def generate_specs(seed: int, count: int, tag_prefix: str = "c",
     pool = [n for n in names if builder_vals[n] > 0]
     if not pool:
         pool = names
-        builder_vals = {n: 1.0 for n in names}
+        builder_vals = dict.fromkeys(names, 1.0)
     if not any(diff_vals[d] > 0 for d in _DIFFICULTIES):
-        diff_vals = {d: 1.0 for d in _DIFFICULTIES}
+        diff_vals = dict.fromkeys(_DIFFICULTIES, 1.0)
     # combined weight = builder weight x rung weight (never zero for pooled builders)
     combined = {n: builder_vals[n] * diff_vals[_BUILDER_DIFFICULTY[n]] for n in pool}
     total = sum(combined.values())
@@ -411,7 +411,7 @@ def generate_specs(seed: int, count: int, tag_prefix: str = "c",
         # whose rung was explicitly excluded. Fall back to a uniform difficulty
         # mix so the caller's builder selection still takes effect, but no
         # zero-weighted difficulty is silently honoured.
-        diff_vals = {d: 1.0 for d in _DIFFICULTIES}
+        diff_vals = dict.fromkeys(_DIFFICULTIES, 1.0)
         combined = {n: builder_vals[n] * diff_vals[_BUILDER_DIFFICULTY[n]] for n in pool}
         total = sum(combined.values())
     specs: list[TaskSpec] = []

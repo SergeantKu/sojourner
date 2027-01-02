@@ -245,7 +245,7 @@ class SojournerHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
         def emit(obj: dict) -> None:
-            self.wfile.write(f"data: {json.dumps(obj, ensure_ascii=False)}\n\n".encode("utf-8"))
+            self.wfile.write(f"data: {json.dumps(obj, ensure_ascii=False)}\n\n".encode())
             self.wfile.flush()
 
         for i in range(0, len(reasoning), 16):

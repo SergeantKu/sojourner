@@ -1314,7 +1314,9 @@ class WebHandler(BaseHTTPRequestHandler):
                 if rec.get("kind") != "table":
                     raise data_lab.DataError("请选择表格数据集进行分析")
                 q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query) if not payload else {}
-                arg = lambda k, d="": str((payload.get(k) or (q.get(k) or [d])[0]) or d)
+
+                def arg(k, d=""):
+                    return str((payload.get(k) or (q.get(k) or [d])[0]) or d)
                 analysis = data_lab.analyze(
                     rec.get("columns", []), rec.get("rows", []),
                     group_by=arg("group_by"), agg=arg("agg", "count"),

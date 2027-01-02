@@ -23,7 +23,7 @@ References:
 from __future__ import annotations
 
 import math
-from typing import Sequence
+from collections.abc import Sequence
 
 
 def grpo_advantage(rewards: Sequence[float], eps: float = 1e-8) -> list[float]:
