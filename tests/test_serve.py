@@ -221,6 +221,26 @@ class ServeTests(unittest.TestCase):
             urllib.request.urlopen(req, timeout=10)
         self.assertEqual(ctx.exception.code, 400)
 
+    def test_malformed_messages_rejected_with_400(self):
+        # Malformed message arrays must be rejected as invalid_request_error
+        # (400) before reaching the model — not silently passed through, and not
+        # a 500 from prepare_messages tripping on a non-dict element. Shared with
+        # the web server via sojourner.protocol.
+        self.start(LLMResponse(content="ok"))
+        bad_payloads = [
+            {"messages": [["not", "a", "dict"]]},            # non-dict element
+            {"messages": [{"content": "no role"}]},          # missing role
+            {"messages": [{"role": "hacker", "content": "x"}]},  # invalid role
+            {"messages": [{"role": "user", "content": ["arr"]}]},  # non-string content
+            {"messages": []},                                # empty list
+        ]
+        for payload in bad_payloads:
+            status, body = self.request("POST", "/v1/chat/completions", payload)
+            self.assertEqual(status, 400, payload)
+            self.assertEqual(body["error"]["type"], "invalid_request_error", payload)
+        # The model was never called for any of the malformed requests.
+        self.assertEqual(self.llm.seen, [])
+
     def test_unknown_post_path_is_404(self):
         self.start(LLMResponse(content="ok"))
         body = json.dumps({"messages": [{"role": "user", "content": "hi"}]}).encode()

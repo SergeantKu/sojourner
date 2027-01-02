@@ -128,31 +128,12 @@ STARTERS = [
 # Conversation persistence
 # ---------------------------------------------------------------------------
 
-VALID_ROLES = frozenset(("system", "user", "assistant", "tool"))
-MAX_MESSAGES = 2000
-# Per-message content ceiling: guards the tiny local model's context window and
-# keeps the JSON conversation store from ballooning on accidental huge pastes.
-MAX_MESSAGE_CHARS = 64 * 1024
+# Shared message-shape validation lives in sojourner.protocol so the OpenAI
+# API server (serve.py) and this web server reject malformed messages alike.
+from ..protocol import VALID_ROLES, MAX_MESSAGES, MAX_MESSAGE_CHARS, validate_messages  # noqa: E402
 # Cap on total history we forward to a backend (safety margin under the 1.5B
 # context). Older messages are trimmed front-to-back, newest always kept.
 MAX_HISTORY_CHARS = 48 * 1024
-
-
-def validate_messages(messages) -> list[dict]:
-    """Reject malformed message arrays before they reach disk or an upstream model."""
-    if not isinstance(messages, list) or len(messages) > MAX_MESSAGES:
-        raise ValueError("messages must be a list of at most 2000 items")
-    out = []
-    for m in messages:
-        if not isinstance(m, dict) or m.get("role") not in VALID_ROLES:
-            raise ValueError("each message must be a dict with a valid role")
-        content = m.get("content")
-        if content is not None and not isinstance(content, str):
-            raise ValueError("message content must be a string")
-        if isinstance(content, str) and len(content) > MAX_MESSAGE_CHARS:
-            raise ValueError(f"message content exceeds {MAX_MESSAGE_CHARS} characters")
-        out.append({"role": m["role"], "content": content})
-    return out
 
 
 def trim_history(messages: list[dict], budget: int = MAX_HISTORY_CHARS) -> list[dict]:

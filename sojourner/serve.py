@@ -26,6 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .agent import SYSTEM_PROMPT
 from .llm import LLMResponse
+from .protocol import validate_messages
 from .ui import CHAT_HTML
 
 
@@ -184,9 +185,12 @@ class SojournerHandler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
             if not isinstance(payload, dict):
                 raise ValueError("request body must be a JSON object")
-            messages = payload.get("messages")
-            if not isinstance(messages, list) or not messages:
-                raise ValueError("messages must be a non-empty list")
+            # Validate message shape up front so a malformed array is rejected
+            # with a 400 (OpenAI-style invalid_request_error) instead of being
+            # passed through to the downstream model, where an invalid role or a
+            # non-string content can crash the local engine or yield a confusing
+            # upstream error. Shared with the web server (sojourner.protocol).
+            messages = validate_messages(payload.get("messages"))
         except Exception as exc:
             self._error(400, str(exc))
             return
