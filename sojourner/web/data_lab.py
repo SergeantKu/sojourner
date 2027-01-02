@@ -1019,7 +1019,14 @@ def run_python(code: str, columns: list[str], rows: list[dict],
         except ValueError:
             error = "结果序列化失败"
     if proc.returncode != 0 and not error:
-        error = (proc.stderr or "").strip()[-800:] or f"进程退出码 {proc.returncode}"
+        if proc.returncode < 0:
+            # Killed by a signal (e.g. SIGKILL from the RLIMIT_AS ceiling on
+            # POSIX, where a runaway allocation is terminated rather than
+            # raising MemoryError). Surface it as a memory-limit failure so the
+            # caller can tell the difference from a plain crash.
+            error = f"进程被内存上限终止（signal {-proc.returncode}）"
+        else:
+            error = (proc.stderr or "").strip()[-800:] or f"进程退出码 {proc.returncode}"
     # Result as table when it is a list of uniform dicts
     table = None
     if isinstance(result, list) and result and all(isinstance(x, dict) for x in result):

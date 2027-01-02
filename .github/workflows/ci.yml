@@ -20,6 +20,8 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Install package (agent core, no deps)
         run: python -m pip install -e . --no-deps
+      - name: Install data-lab extras (pandas/numpy for the sandboxed df)
+        run: python -m pip install pandas numpy
       - name: CLI help
         run: python -m sojourner.cli --help
       - name: Unit tests (offline, no GPU, no API key)

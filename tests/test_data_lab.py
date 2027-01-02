@@ -152,13 +152,18 @@ class SandboxTests(unittest.TestCase):
             data_lab.run_python("import socket", cols, rows)
 
     def test_memory_bomb_is_capped_not_fatal(self):
-        # A runaway allocation must fail inside the child (MemoryError), never
-        # OOM the host. On Windows this exercises the Job Object path.
+        # A runaway allocation must fail inside the child, never OOM the host.
+        # On Windows this exercises the Job Object path (raises MemoryError);
+        # on POSIX the RLIMIT_AS ceiling may instead SIGKILL the child, which we
+        # surface as a "memory limit" failure. Both are the correct outcome.
         cols, rows = ["a"], [{"a": "1"}]
         code = "result = [0] * (4096 * 1024 * 1024 // 8)"  # ~4GB, far over the cap
         out = data_lab.run_python(code, cols, rows, timeout=10)
-        # either the allocation failed, or the cap killed it before 512MB
-        self.assertIn("MemoryError", out.get("error", "") or out.get("stderr", ""))
+        reported = out.get("error", "") or out.get("stderr", "")
+        self.assertTrue(
+            "MemoryError" in reported or "内存上限" in reported,
+            f"expected a memory failure, got error={out.get('error')!r} stderr={out.get('stderr')!r}",
+        )
 
     def test_windows_job_runner_returns_none_off_windows(self):
         # On POSIX there is no Job Object; the function must be a no-op there.
