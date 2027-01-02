@@ -87,6 +87,17 @@ class ToolTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("timed out", result.output)
 
+    def test_run_shell_non_integer_timeout_fails_gracefully(self):
+        # A string/non-numeric timeout must yield a clear error, not a leaked
+        # ValueError from int(), and must not run the command at all.
+        result = execute("run_shell", {"command": 'python -c "print(1)"', "timeout": "abc"}, self.ctx)
+        self.assertFalse(result.ok)
+        self.assertIn("timeout must be an integer", result.output)
+        # A numeric string still works and clamps into [1, 120].
+        result = execute("run_shell", {"command": 'python -c "print(40 + 2)"', "timeout": "5"}, self.ctx)
+        self.assertTrue(result.ok)
+        self.assertIn("42", result.output)
+
     @unittest.skipUnless(os.name == "nt", "python3 alias shim only applies on Windows")
     def test_python3_command_is_rewritten_on_windows(self):
         from sojourner.tools import _normalize_command

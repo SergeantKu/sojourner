@@ -117,11 +117,17 @@ def _normalize_command(command: str) -> str:
 def _run_shell(ctx: ToolContext, command: str, timeout: int = 30) -> ToolResult:
     cwd = ctx.policy.resolve(".")
     command = _normalize_command(command)
+    # Clamp the timeout up front with a friendly error on non-numeric input
+    # (the model may pass a string), matching read_file's line-number handling.
+    try:
+        timeout = max(1, min(int(timeout), 120))
+    except (TypeError, ValueError):
+        return ToolResult(False, f"timeout must be an integer, got {timeout!r}")
     try:
         proc = subprocess.run(
             command, shell=True, cwd=str(cwd),
             capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=max(1, min(int(timeout), 120)),
+            timeout=timeout,
         )
     except subprocess.TimeoutExpired:
         return ToolResult(False, f"command timed out after {timeout}s: {command}")
