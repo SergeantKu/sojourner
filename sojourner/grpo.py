@@ -86,7 +86,7 @@ def grpo_loss(logprobs: Sequence[float], old_logprobs: Sequence[float],
     refs = list(ref_logprobs) if ref_logprobs is not None else None
     total = 0.0
     n = 0
-    for idx, (p, p_old, adv) in enumerate(zip(logprobs, old_logprobs, advantages)):
+    for idx, (p, p_old, adv) in enumerate(zip(logprobs, old_logprobs, advantages, strict=True)):
         ratio = math.exp(p - p_old)
         clipped = _clamp(ratio, 1.0 - clip_eps, 1.0 + clip_eps)
         surrogate = -min(ratio * adv, clipped * adv)

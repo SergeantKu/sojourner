@@ -133,7 +133,7 @@ STARTERS = [
 # VALID_ROLES / MAX_MESSAGES / MAX_MESSAGE_CHARS are re-exported so both the
 # local serve.py and the web server share the exact same protocol constants
 # (verified by test_protocol), rather than drifting into private copies.
-from ..protocol import VALID_ROLES, MAX_MESSAGES, MAX_MESSAGE_CHARS, validate_messages  # noqa: E402
+from ..protocol import VALID_ROLES, MAX_MESSAGES, MAX_MESSAGE_CHARS, validate_messages  # noqa: E402, F401
 # Cap on total history we forward to a backend (safety margin under the 1.5B
 # context). Older messages are trimmed front-to-back, newest always kept.
 MAX_HISTORY_CHARS = 48 * 1024

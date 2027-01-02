@@ -408,7 +408,7 @@ def _pearson(xs: list[float], ys: list[float]) -> float | None:
     vy = sum((y - my) ** 2 for y in ys)
     if vx <= 0 or vy <= 0:
         return None
-    return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / math.sqrt(vx * vy)
+    return sum((x - mx) * (y - my) for x, y in zip(xs, ys, strict=True)) / math.sqrt(vx * vy)
 
 
 # ---------------------------------------------------------------------------
@@ -523,7 +523,11 @@ def apply_ops(columns: list[str], rows: list[dict], ops: list[dict]) -> tuple[li
             # the renamed slot. Renaming must key off ``cols`` itself.
             old_cols = list(cols)
             cols = _clean_headers([str(mapping.get(c, c))[:80] for c in cols])
-            data = [{new: r.get(old, "") for old, new in zip(old_cols, cols)} for r in data]
+            # old_cols and cols are both derived from the same ``cols`` list, so
+            # they are guaranteed equal length; strict=True turns any future
+            # mis-alignment (the class of bug this rename path already hit once)
+            # into a loud ValueError instead of silently dropping values.
+            data = [{new: r.get(old, "") for old, new in zip(old_cols, cols, strict=True)} for r in data]
             log.append(f"重命名 {len(mapping)} 列")
         elif kind == "select":
             keep = [c for c in (op.get("columns") or []) if c in cols]
@@ -583,12 +587,12 @@ def apply_ops(columns: list[str], rows: list[dict], ops: list[dict]) -> tuple[li
             if mode == "minmax":
                 lo, hi = min(valid), max(valid)
                 span = hi - lo
-                for r, n in zip(data, nums):
+                for r, n in zip(data, nums, strict=True):
                     r[col] = "" if n is None else str(_round((n - lo) / span if span else 0.0))
             else:
                 mean = sum(valid) / len(valid)
                 std = statistics.pstdev(valid)
-                for r, n in zip(data, nums):
+                for r, n in zip(data, nums, strict=True):
                     r[col] = "" if n is None or std == 0 else str(_round((n - mean) / std))
             log.append(f"「{col}」{mode} 归一化")
         elif kind == "clip_outliers":
@@ -603,7 +607,7 @@ def apply_ops(columns: list[str], rows: list[dict], ops: list[dict]) -> tuple[li
             iqr = q3 - q1
             lo, hi = q1 - factor * iqr, q3 + factor * iqr
             n = 0
-            for r, v in zip(data, nums):
+            for r, v in zip(data, nums, strict=True):
                 if v is not None and (v < lo or v > hi):
                     r[col] = str(_round(lo if v < lo else hi, 6))
                     n += 1

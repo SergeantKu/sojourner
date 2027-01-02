@@ -523,7 +523,7 @@ def replay_spec(spec: TaskSpec, workspace: Path) -> tuple[list[dict], dict]:
         # to think once then act, rather than a chain per call.
         reasoning = _reason_for(group[0][0], group[0][1])
         messages.append({"role": "assistant", "content": reasoning, "tool_calls": calls})
-        for call, (name, args) in zip(calls, group):
+        for call, (name, args) in zip(calls, group, strict=True):
             if name == "finish":
                 content = json.dumps({"ok": True, "output": str(args.get("summary", ""))},
                                     ensure_ascii=False)
@@ -864,7 +864,7 @@ def run_cycle(config: EvolutionConfig, cycle: int, state: dict,
     new = append_verified(config.path(config.auto_sft), records)
     per_builder: dict[str, dict] = {}
     per_difficulty: dict[str, dict] = {}
-    for spec, report in zip(specs, reports):
+    for spec, report in zip(specs, reports, strict=True):
         cell = per_builder.setdefault(spec.builder, {"generated": 0, "verified": 0})
         cell["generated"] += 1
         if report.get("passed"):
