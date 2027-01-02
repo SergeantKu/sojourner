@@ -98,15 +98,27 @@ def render_transcript(messages: list[dict], add_generation_prompt: bool = False)
 
 
 def split_reasoning(text: str) -> tuple[str, str]:
-    """Split a DeepSeek-R1 style ``<think>…</think>`` chain from the answer."""
-    start = text.find("<think>")
-    if start == -1:
+    """Split a DeepSeek-R1 style ``<think>…</think>`` chain from the answer.
+
+    The R1 distill checkpoint emits the reasoning block *first*, before the
+    answer, so only a ``<think>`` at the very start of the text (after any
+    leading whitespace) is a real chain. A ``<think>`` that appears after
+    content is the model *mentioning* the tag in prose (e.g. discussing the
+    think marker itself); treating it as a chain would swallow the whole
+    answer, so it is left in place as ordinary text.
+    """
+    stripped = text.lstrip()
+    lead = len(text) - len(stripped)
+    if not stripped.startswith("<think>"):
         return "", text
-    end = text.find("</think>", start)
+    start = lead
+    end = text.find("</think>", start + len("<think>"))
     if end == -1:  # truncated generation: everything after is still thinking
         return text[start + len("<think>"):].strip(), ""
     reasoning = text[start + len("<think>"):end].strip()
-    return reasoning, (text[:start] + text[end + len("</think>"):]).strip()
+    # A later <think> block in the answer body is prose, not a second chain;
+    # strip only the leading chain and leave the rest intact.
+    return reasoning, text[end + len("</think>"):].strip()
 
 
 def parse_assistant_output(text: str) -> tuple[str, str, list[ToolCall]]:

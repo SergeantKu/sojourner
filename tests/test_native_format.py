@@ -84,6 +84,25 @@ class NativeFormatTests(unittest.TestCase):
         self.assertEqual(reasoning, "还在思考")
         self.assertEqual(content, "")
 
+    def test_think_mentioned_in_prose_is_not_stripped(self):
+        # Regression: a "<think>" appearing after content is the model talking
+        # *about* the tag, not a reasoning chain. The old code treated any
+        # "<think>" as a chain and swallowed the entire answer.
+        from sojourner.native_format import split_reasoning
+        self.assertEqual(
+            split_reasoning("答案里提到<think>这个词"),
+            ("", "答案里提到<think>这个词"))
+        self.assertEqual(
+            split_reasoning("前缀文字<think>中间</think>后缀"),
+            ("", "前缀文字<think>中间</think>后缀"))
+
+    def test_leading_whitespace_before_think_still_splits(self):
+        # A real chain may be preceded by whitespace; it must still split.
+        from sojourner.native_format import split_reasoning
+        self.assertEqual(
+            split_reasoning("  <think>推理</think>答案"),
+            ("推理", "答案"))
+
     def test_parse_lenient_recovers_unterminated_call(self):
         # strict regex requires a closed block; the lenient fallback must
         # recover the call so the agent loop is not left with an empty step
