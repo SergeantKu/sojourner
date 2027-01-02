@@ -21,7 +21,7 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 | 项目状态 | |
 | --- | --- |
 | 在线站点 | **https://sojourner-ai.com**（Cloudflare Tunnel，已上线） |
-| 离线单测 | 233 项，全部通过（无需 API / GPU） |
+| 离线单测 | 238 项，全部通过（无需 API / GPU） |
 | 作者 | Shaojun Gu |
 | 许可证 | MIT（代码、SFT 数据、适配器权重） |
 | 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，84 步 / 16.8 分钟 |
@@ -114,12 +114,12 @@ sojourner/
 │   ├── seed_tasks.jsonl  #   8 个自拟沙箱任务，用于采集轨迹和评测
 │   ├── make_seed_sft.py  #   生成手写 SFT 数据（自产，无外部语料）
 │   ├── sft.jsonl         #   48 条 Sojourner 工具调用对话
-│   ├── selfplay_tasks.jsonl  # 6 个带自动校验的小题，用于自博弈数据采集
+│   ├── selfplay_tasks.jsonl  # 6 个带自动校验的小题，用于自博弈数据采集（可被 --synthesize 生成的 9 类任务取代）
 │   └── auto_sft.jsonl    #   自进化累积的、经环境校验通过的轨迹
 ├── train/
 │   ├── train_lora.py     # LoRA / QLoRA SFT 训练脚本（支持 --merge / --val-ratio / --assistant-only / 早停）
-│   └── eval_agent.py     # 种子任务端到端评测（产物/命令检查，支持 --local-model）
-│   └── self_play.py      # 本地模型做题 + 自动校验筛选（只保留通过轨迹的自博弈数据管线）
+│   ├── eval_agent.py     # 种子任务端到端评测（产物/命令检查，支持 --local-model）
+│   └── self_play.py      # 本地模型做题 + 自动校验筛选（只保留通过轨迹；支持 --synthesize 复用 9 类任务生成器）
 ├── assets/
 │   ├── sojourner-logo.svg  # 品牌标识矢量源（渐变圆角 + S 轨迹与星芒）
 │   └── sojourner-logo.png  # 512x512 透明 PNG
@@ -130,7 +130,7 @@ sojourner/
 ├── scripts/
 │   └── publish_github.py # 一键创建公开 GitHub 仓库并推送（需自己的 token）
 ├── evolution/           # 自进化状态、逐轮历史与产物（git 忽略）
-├── tests/                # 233 项离线单测（脚本化假模型，无需 API / GPU）
+├── tests/                # 238 项离线单测（脚本化假模型，无需 API / GPU）
 ├── MODEL_CARD.md         # Sojourner-1.5B 模型卡
 ├── CONTRIBUTING.md       # 贡献指南
 ├── pyproject.toml        # 可安装包定义（core 零依赖，train 为可选依赖组）
@@ -330,9 +330,15 @@ sojourner export traces -o data/sft.jsonl
 ```bash
 python train/self_play.py --local-model checkpoints/sojourner-lora-merged \
     --attempts 2 --samples 2 --out data/auto_sft.jsonl
+# 或：不读固定任务文件，改用进化引擎的 9 类任务生成器按种子合成任务（自带 easy/medium/hard 难度）
+python train/self_play.py --local-model checkpoints/sojourner-lora-merged \
+    --synthesize --count 8 --seed 123 --difficulty-weights '{"easy":1,"medium":1,"hard":2}'
 ```
 
 - `data/selfplay_tasks.jsonl` 里有 6 个带自动校验的小题（文件存在 + 命令退出码/关键字），每个任务做 2 次 rollout（best-of-2 采样）。
+  加上 `--synthesize` 后，自我对弈任务池从这 6 个写死的小题升级为**可参数化无限生成、自带难度分级**的 9 类任务族
+  （复用 `sojourner.evolution.generate_specs`，与自进化闭环共用同一套确定性生成器），
+  让自博弈覆盖更广的任务分布，而非反复回放同一批固定题目。
 - 只有「循环以 finish 结束」且全部 checks 通过的轨迹才会写入 `data/auto_sft.jsonl`，建议人工复核后再并入 SFT 数据集。
 - 本机 v5 实测：**0/12 通过**（模型出现 `python3` 不写文件就运行、`write_file` 参数 JSON 损坏、失败后仍 `finish` 谎报成功等），因此未生成自动数据、也未用未验证数据重训。
 - Windows 下 `run_shell` 会把 `python3` 规范为 `python`（`sojourner/tools.py::_normalize_command`），避免命令因别名不存在而失败。
@@ -364,7 +370,8 @@ python -m sojourner.cli evolve --cycles 1 --per-cycle 12 \
 # 先用同一套 held-out 子集测出当前最好模型的基线分，再开始迭代（推荐第一件事就做）
 sojourner evolve --cycles 0 --eval-baseline --eval-limit 2 --eval-max-steps 4
 
-# 额外把当前最好模型的真实 rollout 也纳入数据（慢，默认关闭）
+# 额外把当前最好模型的真实 rollout 也纳入数据（慢，默认关闭；默认用 9 类任务生成器合成新题，
+# 加 --self-play-fixed 则改回读 data/selfplay_tasks.jsonl 那 6 个固定小题）
 sojourner evolve --cycles 1 --self-play --self-play-attempts 1
 
 # 无限进化：连续循环，直到停滞或手动停止

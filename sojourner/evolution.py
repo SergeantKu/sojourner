@@ -723,6 +723,8 @@ class EvolutionConfig:
     device: str = "cuda"
     self_play: bool = False
     self_play_attempts: int = 1
+    self_play_synthesize: bool = True  # reuse the 9-family synthesizer instead of the fixed task file
+    self_play_count: int = 8           # tasks to synthesize when self_play_synthesize is on
     eval_baseline: bool = False
     min_delta: float = 0.0
     endless: bool = False       # keep evolving until STOP / stall limit
@@ -753,12 +755,20 @@ def _run(config: EvolutionConfig, cmd: list[str], log_path: Path) -> subprocess.
     return proc
 
 
-def _collect_self_play(config: EvolutionConfig, cycle_dir: Path, model: str) -> None:
-    """Append verified real rollouts from the current best model to the auto SFT pool."""
+def _collect_self_play(config: EvolutionConfig, cycle_dir: Path, model: str, cycle: int) -> None:
+    """Append verified real rollouts from the current best model to the auto SFT pool.
+
+    By default the rollouts run on freshly synthesised tasks (the same 9 families
+    that feed ``generate_specs``), so self-play explores a parameterised task
+    distribution rather than replaying a fixed hand-written list.
+    """
     cmd = [sys.executable, "train/self_play.py", "--local-model", str(config.path(model)),
            "--attempts", str(config.self_play_attempts), "--samples", str(config.samples),
            "--out", str(config.path(config.auto_sft)), "--append",
            "--workdir", str(cycle_dir / "selfplay_runs")]
+    if config.self_play_synthesize:
+        cmd += ["--synthesize", "--count", str(config.self_play_count),
+                "--seed", str(config.seed + cycle * 1009)]
     _run(config, cmd, cycle_dir / "self_play.log")
 
 
@@ -847,7 +857,7 @@ def run_cycle(config: EvolutionConfig, cycle: int, state: dict,
         return entry
 
     if config.self_play:
-        _collect_self_play(config, cycle_dir, state["best_model"])
+        _collect_self_play(config, cycle_dir, state["best_model"], cycle)
         dataset = build_dataset(config.path(config.seed_sft), config.path(config.auto_sft),
                                 cycle_dir / "sft.jsonl")
         entry["dataset"] = dataset

@@ -154,6 +154,7 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
         grad_accum=args.grad_accum, eval_limit=args.eval_limit,
         eval_max_steps=args.eval_max_steps, samples=args.samples, device=args.device,
         self_play=args.self_play, self_play_attempts=args.self_play_attempts,
+        self_play_synthesize=not args.self_play_fixed, self_play_count=args.self_play_count,
         eval_baseline=args.eval_baseline, min_delta=args.min_delta, quiet=args.quiet,
         endless=args.endless, stall_limit=args.stall_limit,
     )
@@ -256,6 +257,11 @@ def build_parser() -> argparse.ArgumentParser:
     evolve.add_argument("--self-play", action="store_true",
                         help="also collect verified rollouts from the current best model (slow)")
     evolve.add_argument("--self-play-attempts", type=int, default=1)
+    evolve.add_argument("--self-play-fixed", action="store_true",
+                        help="self-play on the fixed data/selfplay_tasks.jsonl list instead of "
+                             "freshly synthesised tasks (default: synthesise)")
+    evolve.add_argument("--self-play-count", type=int, default=8,
+                        help="tasks to synthesise per self-play cycle")
     evolve.add_argument("--eval-baseline", action="store_true",
                         help="measure the current best model on the held-out subset before the first cycle")
     evolve.add_argument("--min-delta", type=float, default=0.0,

@@ -16,3 +16,4 @@ evolution/
 *.miora
 sojourner/web/data/
 start-sojourner.bat
+.workbuddy/
