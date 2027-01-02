@@ -148,6 +148,71 @@ class SourceBundleTests(unittest.TestCase):
         self.assertEqual(downloads._private_lan_ip("169.254.1.2"), "")
         self.assertEqual(downloads._private_lan_ip("127.0.0.1"), "")
 
+    def test_private_lan_ip_malformed_and_ipv6(self):
+        # Malformed / non-IPv4 inputs must be rejected, never raised.
+        self.assertEqual(downloads._private_lan_ip("not.an.ip"), "")
+        self.assertEqual(downloads._private_lan_ip("10.0.0"), "")
+        self.assertEqual(downloads._private_lan_ip("10.0.0.1.2"), "")
+        self.assertEqual(downloads._private_lan_ip("172.32.0.1"), "")  # 172.32 not in 172.16-31
+
+    def test_dos_datetime_clamps_year(self):
+        # Year must clamp to the DOS range [1980, 2107].
+        dt, dd = downloads._dos_datetime(0.0)  # epoch 1970 -> clamps to 1980
+        year = ((dd >> 9) & 0x7F) + 1980
+        self.assertEqual(year, 1980)
+
+    def test_should_skip_excluded(self):
+        self.assertTrue(downloads._should_skip(Path(".git/config")))
+        self.assertTrue(downloads._should_skip(Path("models/x.bin")))
+        self.assertTrue(downloads._should_skip(Path("weights/model.safetensors")))
+        self.assertTrue(downloads._should_skip(Path("sojourner/web/data/x")))
+        self.assertTrue(downloads._should_skip(Path("foo.log")))
+        self.assertFalse(downloads._should_skip(Path("sojourner/agent.py")))
+
+    def test_model_dir_unknown_name_returns_none(self):
+        self.assertIsNone(downloads.model_dir("bogus.zip"))
+
+    def test_resolve_download_rejects_unknown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(KeyError):
+                downloads.resolve_download("bogus", root=Path(tmp), cache_dir=Path(tmp) / "c")
+
+    def test_resolve_download_missing_model_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # name maps to a model dir that doesn't exist -> FileNotFoundError
+            with self.assertRaises(FileNotFoundError):
+                downloads.resolve_download("sojourner-1.5b-merged.zip",
+                                           root=Path(tmp), cache_dir=Path(tmp) / "c")
+
+    def test_source_stale_detects_newer_file(self):
+        import time
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "sojourner").mkdir()
+            src = root / "sojourner" / "agent.py"
+            src.write_text("x", encoding="utf-8")
+            zip_path = root / "sojourner-0.1.0-source.zip"
+            zip_path.write_bytes(b"dummy")
+            # Set the zip mtime to the past so the newer source file looks stale.
+            past = time.time() - 1000
+            import os
+            os.utime(zip_path, (past, past))
+            self.assertTrue(downloads._source_stale(root, zip_path))
+
+    def test_source_not_stale_when_zip_is_newer(self):
+        import time
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "sojourner").mkdir()
+            src = root / "sojourner" / "agent.py"
+            src.write_text("x", encoding="utf-8")
+            zip_path = root / "sojourner-0.1.0-source.zip"
+            zip_path.write_bytes(b"dummy")
+            future = time.time() + 1000
+            import os
+            os.utime(zip_path, (future, future))
+            self.assertFalse(downloads._source_stale(root, zip_path))
+
 
 if __name__ == "__main__":
     unittest.main()
