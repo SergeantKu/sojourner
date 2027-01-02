@@ -28,7 +28,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="LoRA/QLoRA SFT for Sojourner")
     p.add_argument("--base", default="deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B",
                    help="HF id or local path of an open-weight DeepSeek checkpoint")
@@ -53,7 +53,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--merge", action="store_true", help="also save merged weights as <output>-merged")
     p.add_argument("--assistant-only", action="store_true",
                    help="compute loss on assistant turns only (labels=-100 elsewhere); requires the DeepSeek native format")
-    return p.parse_args()
+    return p.parse_args(argv)
 
 
 TOOL_MARKER = "tool\u2581calls\u2581begin"
@@ -126,6 +126,45 @@ def encode_example(tokenizer, messages: list[dict], max_len: int,
     text = render_text(tokenizer, messages)
     ids = tokenizer(text, truncation=True, max_length=max_len, padding=False)["input_ids"]
     return list(ids), list(ids)
+
+
+class BestAdapterSaver:
+    """Save the adapter whenever eval_loss improves (no checkpoint rotation/deletion).
+
+    Extracted from ``main()`` so the early-stopping decision logic is unit-testable
+    without a running ``Trainer``: call :meth:`on_evaluate` directly with stub
+    ``state``/``control`` objects. ``patience`` stale evals in a row (with a worse
+    or equal loss) trigger ``control.should_training_stop = True``.
+    """
+
+    def __init__(self, model, tokenizer, target_dir, patience: int = 0):
+        super().__init__()
+        self.model = model
+        self.tokenizer = tokenizer
+        self.target_dir = Path(target_dir)
+        self.best_loss: float | None = None
+        self.best_epoch: float | None = None
+        self.patience = patience
+        self.stale_evals = 0
+
+    def on_evaluate(self, args, state, control, metrics=None, **kwargs):
+        loss = (metrics or {}).get("eval_loss")
+        if loss is None:
+            return
+        if self.best_loss is None or loss < self.best_loss:
+            self.best_loss = float(loss)
+            self.best_epoch = float(state.epoch) if state.epoch is not None else None
+            self.stale_evals = 0
+            self.target_dir.mkdir(parents=True, exist_ok=True)
+            self.model.save_pretrained(str(self.target_dir))
+            self.tokenizer.save_pretrained(str(self.target_dir))
+            print(f"new best eval_loss {loss:.4f} at epoch {state.epoch} -> {self.target_dir}")
+        elif self.patience > 0:
+            self.stale_evals += 1
+            if self.stale_evals >= self.patience:
+                print(f"early stopping: eval_loss did not improve for {self.stale_evals} "
+                      f"epoch(s); best was {self.best_loss:.4f} at epoch {self.best_epoch}")
+                control.should_training_stop = True
 
 
 def main() -> int:
@@ -262,38 +301,6 @@ def main() -> int:
     best_dir = output / "best"
     saver = None
     if eval_dataset is not None:
-        class BestAdapterSaver(TrainerCallback):
-            """Save the adapter whenever eval_loss improves (no checkpoint rotation/deletion)."""
-
-            def __init__(self, model_ref, tokenizer_ref, target_dir, patience: int = 0):
-                super().__init__()
-                self.model = model_ref
-                self.tokenizer = tokenizer_ref
-                self.target_dir = Path(target_dir)
-                self.best_loss: float | None = None
-                self.best_epoch: float | None = None
-                self.patience = patience
-                self.stale_evals = 0
-
-            def on_evaluate(self, args_, state, control, metrics=None, **kwargs):
-                loss = (metrics or {}).get("eval_loss")
-                if loss is None:
-                    return
-                if self.best_loss is None or loss < self.best_loss:
-                    self.best_loss = float(loss)
-                    self.best_epoch = float(state.epoch) if state.epoch is not None else None
-                    self.stale_evals = 0
-                    self.target_dir.mkdir(parents=True, exist_ok=True)
-                    self.model.save_pretrained(str(self.target_dir))
-                    self.tokenizer.save_pretrained(str(self.target_dir))
-                    print(f"new best eval_loss {loss:.4f} at epoch {state.epoch} -> {self.target_dir}")
-                elif self.patience > 0:
-                    self.stale_evals += 1
-                    if self.stale_evals >= self.patience:
-                        print(f"early stopping: eval_loss did not improve for {self.stale_evals} "
-                              f"epoch(s); best was {self.best_loss:.4f} at epoch {self.best_epoch}")
-                        control.should_training_stop = True
-
         saver = BestAdapterSaver(model, tokenizer, best_dir, patience=args.early_stop_patience)
 
     started = time.time()

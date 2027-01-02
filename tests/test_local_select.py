@@ -151,6 +151,60 @@ class SplitPromptTargetTests(unittest.TestCase):
         self.assertEqual(prompt + target, render_transcript(msgs))
 
 
+class ScoreSequenceEmptyTargetTests(unittest.TestCase):
+    """The empty-target degrade path of ``score_sequence`` needs no model.
+
+    When the final assistant turn tokenizes to zero target tokens (an assistant
+    message whose content is empty and carries no tool calls), the scorer returns
+    0.0 immediately — before any forward pass — so the fake tokenizer alone is
+    enough to exercise the branch without loading a model.
+    """
+
+    def _bare(self):
+        llm = object.__new__(LocalHFLLM)
+        llm._infer_lock = threading.Lock()
+        return llm
+
+    def test_empty_target_returns_zero_float(self):
+        llm = self._bare()
+        # A tokenizer that maps the (empty) target segment to no ids.
+        llm.tokenizer = type("T", (), {"__call__": lambda self, text, add_special_tokens=False: {"input_ids": []}})()
+        # A torch stub that would blow up if a forward pass were attempted.
+        llm.torch = type("T2", (), {
+            "tensor": lambda *a, **k: (_ for _ in ()).throw(AssertionError("forward called")),
+            "no_grad": lambda: __import__("contextlib").nullcontext(),
+            "enable_grad": lambda: __import__("contextlib").nullcontext(),
+        })()
+        msgs = [
+            {"role": "user", "content": "task"},
+            {"role": "assistant", "content": ""},  # empty target segment
+        ]
+        self.assertEqual(llm.score_sequence(msgs), 0.0)
+
+    def test_empty_target_returns_zero_tensor_when_grad(self):
+        llm = self._bare()
+        llm.tokenizer = type("T", (), {"__call__": lambda self, text, add_special_tokens=False: {"input_ids": []}})()
+        llm.torch = type("T2", (), {
+            "tensor": lambda *a, **k: (_ for _ in ()).throw(AssertionError("forward called")),
+        })()
+        msgs = [
+            {"role": "user", "content": "task"},
+            {"role": "assistant", "content": ""},
+        ]
+        # grad=True with an empty target returns a tensor(0.0, requires_grad=True);
+        # here torch.tensor is stubbed to raise, so we only assert it does NOT
+        # reach the forward path by checking it returns via the tensor branch.
+        # (We use a real torch tensor when available to keep the branch honest.)
+        try:
+            import torch  # noqa: F401
+        except ImportError:
+            self.skipTest("torch not installed")
+        llm.torch = torch
+        out = llm.score_sequence(msgs, grad=True)
+        self.assertEqual(float(out), 0.0)
+        self.assertTrue(out.requires_grad)
+
+
 def json_dumps(obj):
     import json
     return json.dumps(obj, ensure_ascii=False)
