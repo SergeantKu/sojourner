@@ -209,5 +209,118 @@ class CombinedSearchTests(unittest.TestCase):
         self.assertIn("经 3 轮检索", web_search.format_context(result))
 
 
+class DecodeAndFetchEdgeTests(unittest.TestCase):
+    def test_decode_deflate_raw_fallback(self):
+        # A raw-deflate body (no zlib header) is misread by the zlib-wrapped
+        # decompressor, which then falls back to raw deflate and succeeds.
+        import zlib
+        body = b"raw deflate ok"
+        co = zlib.compressobj(wbits=-zlib.MAX_WBITS)  # raw deflate
+        raw = co.compress(body) + co.flush()
+
+        class Resp:
+            headers = {"Content-Encoding": "deflate"}
+            def read(self, n): return raw
+            def get_content_charset(self): return None
+        self.assertEqual(web_search._decode_body(Resp()), "raw deflate ok")
+
+    def test_decode_corrupt_deflate_yields_empty(self):
+        # A body claiming deflate that is neither zlib-wrapped nor raw deflate
+        # decompresses to nothing (best-effort, no crash).
+        class Resp:
+            headers = {"Content-Encoding": "deflate"}
+            def read(self, n): return b"\xff\xff\xff\xff\xff\xff\xff\xff"
+            def get_content_charset(self): return None
+        self.assertEqual(web_search._decode_body(Resp()), "")
+
+    def test_decode_corrupt_gzip_yields_empty(self):
+        # A body claiming gzip that is not valid gzip decompresses to nothing.
+        class Resp:
+            headers = {"Content-Encoding": "gzip"}
+            def read(self, n): return b"\xff\xff\xff\xff\xff\xff\xff\xff"
+            def get_content_charset(self): return None
+        self.assertEqual(web_search._decode_body(Resp()), "")
+
+    def test_decode_uses_header_charset(self):
+        # When the response headers expose a get_content_charset() (like a real
+        # http.client.HTTPMessage), its charset is honoured over utf-8.
+        import gzip
+        body = "café".encode("latin-1")
+        raw = gzip.compress(body)
+
+        class Headers:
+            def get(self, key, default=None): return "gzip"
+            def get_content_charset(self): return "latin-1"
+
+        class Resp:
+            headers = Headers()
+            def read(self, n): return raw
+        self.assertEqual(web_search._decode_body(Resp()), "café")
+
+    def test_decode_gzip_empty_stream(self):
+        # An empty decompressed stream yields an empty string (no crash on the
+        # `not out: continue` branch).
+        import gzip
+        raw = gzip.compress(b"")
+
+        class Resp:
+            headers = {"Content-Encoding": "gzip"}
+            def read(self, n): return raw
+            def get_content_charset(self): return None
+        self.assertEqual(web_search._decode_body(Resp()), "")
+
+    def test_fetch_rejects_non_public_url(self):
+        # _fetch's SSRF guard refuses a private/metadata URL before any I/O.
+        with self.assertRaises(ValueError):
+            web_search._fetch("http://169.254.169.254/latest/meta-data/")
+        with self.assertRaises(ValueError):
+            web_search._fetch("file:///etc/passwd")
+
+    def test_bing_stops_at_limit(self):
+        # More items than the limit: results are truncated to the limit.
+        rss = "".join(
+            f"<item><title>T{i}</title><link>https://example.com/{i}</link>"
+            f"<description>d{i}</description></item>" for i in range(10))
+        data = web_search._bing("q", 3, fetcher=lambda u: rss)
+        self.assertEqual(len(data), 3)
+
+    def test_wikipedia_rejects_malformed_payload(self):
+        self.assertEqual(web_search._wikipedia("q", 5, fetcher=lambda u: json.dumps("not a list")), [])
+        self.assertEqual(web_search._wikipedia("q", 5, fetcher=lambda u: json.dumps([1, 2])), [])
+
+    def test_duckduckgo_stops_at_limit(self):
+        # More links than the limit: results truncated to the limit.
+        links = "".join(
+            f'<a class="result__a" href="https://example.com/{i}">T{i}</a>'
+            for i in range(10))
+        data = web_search._duckduckgo("q", 3, fetcher=lambda u: links)
+        self.assertEqual(len(data), 3)
+
+    def test_format_context_compact_omits_urls(self):
+        # compact mode (deep-think multi-round) drops URLs to one line per source.
+        result = {"query": "q", "provider": "bing", "rounds": 2,
+                  "results": [{"title": "A", "url": "https://a.example", "snippet": "s"}]}
+        ctx = web_search.format_context(result, compact=True)
+        self.assertIn("[1] A", ctx)
+        self.assertNotIn("https://a.example", ctx)
+        self.assertIn("请直接回答", ctx)
+
+    def test_search_reports_provider_no_results(self):
+        # A provider that returns empty results records "无结果" and the chain
+        # continues to the next provider (or reports all-unavailable).
+        result = web_search.search("q", fetcher=fetcher_for({"bing.com": "<rss></rss>"}))
+        self.assertIn("无结果", result["error"])
+
+    def test_search_many_caps_results(self):
+        from unittest import mock
+        def fake(q, limit=5, fetcher=None):
+            return {"query": q, "provider": "bing", "error": None,
+                    "results": [{"title": q + str(i), "url": f"https://e.example/{q}/{i}",
+                                 "snippet": ""} for i in range(5)]}
+        with mock.patch.object(web_search, "search", fake):
+            out = web_search.search_many(["q1", "q2", "q3"], cap=3)
+        self.assertLessEqual(len(out["results"]), 3)
+
+
 if __name__ == "__main__":
     unittest.main()
