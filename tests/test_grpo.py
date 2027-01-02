@@ -471,11 +471,19 @@ class TrainGrpoMainTests(unittest.TestCase):
         from train.train_grpo import main
         from io import StringIO
         import sys as _sys
-        buf = StringIO()
-        with mock.patch.object(_sys, "argv", ["train_grpo.py", "--base", "m", "--steps", "1"]), \
-             mock.patch.object(_sys, "stdout", buf), \
-             mock.patch.dict("sys.modules", {"torch": None}):
-            code = main()
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            # Point --pool at a temp path so the (now earlier) grow step cannot
+            # write into the repo's data/ directory as a side effect.
+            pool = Path(tmp) / "pool.jsonl"
+            buf = StringIO()
+            with mock.patch.object(_sys, "argv",
+                                   ["train_grpo.py", "--base", "m", "--steps", "1",
+                                    "--pool", str(pool)]), \
+                 mock.patch.object(_sys, "stdout", buf), \
+                 mock.patch.dict("sys.modules", {"torch": None}):
+                code = main()
         self.assertEqual(code, 1)
         self.assertIn("torch is required", buf.getvalue())
 

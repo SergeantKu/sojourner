@@ -83,6 +83,60 @@ class ParsingTests(unittest.TestCase):
             data_lab.parse_upload("empty.csv", b"")
 
 
+class ParsingEdgeCaseTests(unittest.TestCase):
+    """Pure parsing fallbacks: encodings, delimiters, malformed JSON, truncation."""
+
+    def test_decode_falls_through_encodings(self):
+        # latin-1 bytes that are invalid utf-8 decode via the fallback chain.
+        raw = "café".encode("latin-1")
+        self.assertEqual(data_lab._decode(raw), "café")
+
+    def test_clean_headers_truncates_long_names(self):
+        cols = data_lab._clean_headers(["x" * 100, "a", "a"])
+        self.assertEqual(cols[0], "x" * 80)
+        self.assertEqual(cols[1], "a")
+        self.assertEqual(cols[2], "a_2")
+
+    def test_delimited_sniffer_failure_falls_back_to_comma(self):
+        # A sample the sniffer cannot classify still parses with the default comma.
+        p = data_lab._parse_delimited("a,b\n1,2\n", ".csv")
+        self.assertEqual(p["columns"], ["a", "b"])
+        self.assertEqual(p["rows"][0]["a"], "1")
+
+    def test_delimited_empty_header_raises(self):
+        with self.assertRaises(data_lab.DataError):
+            data_lab._parse_delimited(",,,\n1,2,3\n", ".csv")
+
+    def test_delimited_truncates_at_max_rows(self):
+        text = "a,b\n" + "".join(f"{i},{i}\n" for i in range(data_lab.MAX_ROWS + 10))
+        p = data_lab._parse_delimited(text, ".csv")
+        self.assertTrue(p["truncated"])
+        self.assertEqual(len(p["rows"]), data_lab.MAX_ROWS)
+
+    def test_json_dict_wrapped_value(self):
+        # A top-level scalar becomes {"value": ...}.
+        p = data_lab._parse_json('42')
+        self.assertEqual(p["rows"][0]["value"], "42")
+
+    def test_json_non_object_elements_rejected(self):
+        with self.assertRaises(data_lab.DataError):
+            data_lab._parse_json('[1, 2, 3]')
+
+    def test_json_dict_uses_record_key(self):
+        p = data_lab._parse_json('{"records": [{"a": 1}, {"a": 2}]}')
+        self.assertEqual([r["a"] for r in p["rows"]], ["1", "2"])
+
+    def test_jsonl_non_object_line_rejected(self):
+        with self.assertRaises(data_lab.DataError):
+            data_lab._parse_jsonl('{"a":1}\n[1,2]\n')
+
+    def test_col_index_without_letters_returns_zero(self):
+        self.assertEqual(data_lab._col_index("42"), 0)
+        self.assertEqual(data_lab._col_index("A"), 0)
+        self.assertEqual(data_lab._col_index("B"), 1)
+        self.assertEqual(data_lab._col_index("AA"), 26)
+
+
 class TransformAndAnalysisTests(unittest.TestCase):
     def setUp(self):
         self.csv = "name,age,score,city\nAlice,23,88.5,Beijing\nBob,,76,Shanghai\nAlice,23,88.5,Beijing\nCarol,45,120,Shenzhen\n"

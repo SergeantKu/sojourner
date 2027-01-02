@@ -155,9 +155,9 @@ def _parse_json(text: str) -> dict:
         items = next((obj[k] for k in ("data", "rows", "records", "items") if isinstance(obj.get(k), list)), [obj])
     else:
         items = [{"value": obj}]
-    if not all(isinstance(x, dict) for x in items if isinstance(x, dict)):
+    if any(not isinstance(x, dict) for x in items):
         raise DataError("JSON 数组元素必须是对象（键/值对）")
-    return _rows_from_dicts([x for x in items if isinstance(x, dict)])
+    return _rows_from_dicts(items)
 
 
 def _parse_jsonl(text: str) -> dict:
