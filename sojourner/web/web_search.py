@@ -209,7 +209,7 @@ def _wikipedia(query: str, limit: int, fetcher) -> list[dict]:
     titles, descriptions, links = payload[1], payload[2], payload[3]
     return [{"title": str(t)[:200], "url": u,
              "snippet": str(d)[:MAX_SNIPPET], "source": "Wikipedia"}
-            for t, d, u in zip(titles, descriptions, links) if _url(u)][:limit]
+            for t, d, u in zip(titles, descriptions, links, strict=True) if _url(u)][:limit]
 
 
 PROVIDERS = (("bing", _bing), ("duckduckgo", _duckduckgo), ("wikipedia", _wikipedia))

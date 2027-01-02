@@ -62,6 +62,15 @@ class LossTests(unittest.TestCase):
     def test_empty_input(self):
         self.assertEqual(grpo_loss([], [], []), 0.0)
 
+    def test_length_mismatch_raises(self):
+        # logprobs/old_logprobs/advantages are token-aligned per rollout; a
+        # mismatch is a real data bug that zip() would silently truncate,
+        # yielding a loss averaged over the wrong subset.
+        with self.assertRaises(ValueError):
+            grpo_loss([-1.0, -0.5], [-1.0], [1.0])
+        with self.assertRaises(ValueError):
+            grpo_loss([-1.0], [-1.0, -0.5], [1.0, 0.5])
+
     def test_short_ref_logprobs_degrades_to_no_kl(self):
         # A reference list shorter than the rollout list must not raise
         # IndexError; the missing KL entries simply contribute zero, matching

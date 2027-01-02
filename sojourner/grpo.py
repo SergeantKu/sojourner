@@ -75,6 +75,14 @@ def grpo_loss(logprobs: Sequence[float], old_logprobs: Sequence[float],
     advantages = list(advantages)
     if not logprobs:
         return 0.0
+    # These three are token-aligned per rollout: a length mismatch is a real
+    # data bug (a missing token or a mis-sized advantage). zip() would silently
+    # truncate to the shortest and return a loss averaged over the wrong subset,
+    # so fail loudly instead of training on corrupted alignment.
+    if not (len(logprobs) == len(old_logprobs) == len(advantages)):
+        raise ValueError(
+            f"length mismatch in GRPO inputs: logprobs={len(logprobs)}, "
+            f"old_logprobs={len(old_logprobs)}, advantages={len(advantages)}")
     refs = list(ref_logprobs) if ref_logprobs is not None else None
     total = 0.0
     n = 0

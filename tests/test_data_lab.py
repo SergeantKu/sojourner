@@ -188,6 +188,20 @@ class TransformAndAnalysisTests(unittest.TestCase):
         with self.assertRaises(data_lab.DataError):
             data_lab.apply_ops(self.p["columns"], self.p["rows"], [{"op": "unknown"}])
 
+    def test_rename_after_select_keeps_values_aligned(self):
+        # Regression: rename used zip(columns, cols) with the *original* columns,
+        # so after an earlier select/drop_columns shrank the column set the two
+        # lists mis-aligned — the renamed column pulled the wrong source value and
+        # the last column's data was silently dropped. Renaming must key off the
+        # current column set.
+        cols, rows, _ = data_lab.apply_ops(
+            ["a", "b", "c"], [{"a": "1", "b": "2", "c": "3"}],
+            [{"op": "select", "columns": ["a", "c"]},
+             {"op": "rename", "mapping": {"a": "x"}}],
+        )
+        self.assertEqual(cols, ["x", "c"])
+        self.assertEqual(rows, [{"x": "1", "c": "3"}])
+
 
 class SandboxTests(unittest.TestCase):
     def test_valid_code_and_result_table(self):

@@ -137,7 +137,7 @@ def _parse_delimited(text: str, suffix: str) -> dict:
     try:
         header = next(reader)
     except StopIteration:
-        raise DataError("文件为空")
+        raise DataError("文件为空") from None
     if not any(str(c).strip() for c in header):
         raise DataError("缺少表头")
     columns = _clean_headers(header)
@@ -399,7 +399,9 @@ def _round(v, n: int = 4):
 
 def _pearson(xs: list[float], ys: list[float]) -> float | None:
     n = len(xs)
-    if n < 3:
+    if n < 3 or len(ys) != n:
+        # An unequal pair is a data bug; zip() would silently truncate and
+        # report a correlation over the wrong subset, so bail out instead.
         return None
     mx, my = sum(xs) / n, sum(ys) / n
     vx = sum((x - mx) ** 2 for x in xs)
@@ -514,9 +516,14 @@ def apply_ops(columns: list[str], rows: list[dict], ops: list[dict]) -> tuple[li
             mapping = op.get("mapping") or {}
             if not isinstance(mapping, dict):
                 raise DataError("rename 需要 mapping 对象")
-            cols = [str(mapping.get(c, c))[:80] for c in cols]
-            cols = _clean_headers(cols)
-            data = [{new: r.get(old, "") for old, new in zip(columns, cols)} for r in data]
+            # Map each *current* column name to its new name. Using the original
+            # ``columns`` here was wrong: after an earlier select/drop_columns the
+            # current ``cols`` is a subset, and zip(columns, cols) mis-aligned the
+            # two lists — dropping values and writing the wrong column's data into
+            # the renamed slot. Renaming must key off ``cols`` itself.
+            old_cols = list(cols)
+            cols = _clean_headers([str(mapping.get(c, c))[:80] for c in cols])
+            data = [{new: r.get(old, "") for old, new in zip(old_cols, cols)} for r in data]
             log.append(f"重命名 {len(mapping)} 列")
         elif kind == "select":
             keep = [c for c in (op.get("columns") or []) if c in cols]

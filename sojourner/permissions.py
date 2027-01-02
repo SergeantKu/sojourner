@@ -54,7 +54,6 @@ CAPABILITY_TIER: dict[str, str] = {
     "list_dir": TIER_FULL,
     "finish": TIER_FULL,
     "search_web": TIER_FULL,      # read-only web lookup
-    "browser_click": TIER_ASK,    # read-ish UI action, but acts on a live page
     "browser_screenshot": TIER_FULL,
     "computer_screenshot": TIER_FULL,
     # --- workspace writes -----------------------------------------------------
