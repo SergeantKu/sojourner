@@ -53,6 +53,20 @@ class ServeTests(unittest.TestCase):
         except urllib.error.HTTPError as exc:
             return exc.code, json.loads(exc.read().decode("utf-8"))
 
+    def test_root_serves_local_chat_ui(self):
+        # GET / (and /ui) returns the self-contained chat UI HTML, so a user
+        # browsing to 127.0.0.1:8765 sees the interface — no external requests.
+        from sojourner.ui import CHAT_HTML
+        self.start(LLMResponse(content="ok"))
+        for path in ("/", "/ui"):
+            req = urllib.request.Request(self.base + path)
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIn("text/html", resp.headers.get("Content-Type", ""))
+                self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+                html = resp.read().decode("utf-8")
+            self.assertEqual(html, CHAT_HTML)
+
     def test_models_endpoint(self):
         self.start(LLMResponse(content="ok"))
         status, body = self.request("GET", "/v1/models")
@@ -201,6 +215,28 @@ class ServeTests(unittest.TestCase):
         self.assertEqual("".join(c["choices"][0]["delta"].get("content") or "" for c in chunks),
                          "hello stream")
         self.assertEqual(chunks[-1]["choices"][0]["finish_reason"], "stop")
+
+    def test_stream_final_chunk_carries_usage(self):
+        # The last chunk (finish_reason set) must carry the real token usage so
+        # streaming clients get the same honest token counts as non-streaming.
+        resp = LLMResponse(content="hi", usage={
+            "prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10})
+        self.start(resp)
+        body = json.dumps({"messages": [{"role": "user", "content": "hi"}],
+                           "stream": True}).encode()
+        req = urllib.request.Request(self.base + "/v1/chat/completions", data=body,
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            raw = r.read().decode("utf-8")
+        events = [l[5:].strip() for l in raw.splitlines() if l.startswith("data:")]
+        chunks = [json.loads(e) for e in events[:-1]]
+        final = chunks[-1]
+        self.assertEqual(final["choices"][0]["finish_reason"], "stop")
+        self.assertEqual(final["usage"], {"prompt_tokens": 7, "completion_tokens": 3,
+                                          "total_tokens": 10})
+        # No earlier chunk may carry usage (OpenAI attaches it only to the last).
+        for c in chunks[:-1]:
+            self.assertNotIn("usage", c)
 
     def test_stream_with_reasoning_emits_thinking_chunks_first(self):
         # With deep_think, the SSE stream emits reasoning_content chunks before

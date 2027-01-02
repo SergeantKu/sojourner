@@ -237,6 +237,7 @@ class SojournerHandler(BaseHTTPRequestHandler):
         text = (choice.get("message") or {}).get("content") or ""
         reasoning = (choice.get("message") or {}).get("reasoning_content") or ""
         base = {k: completion[k] for k in ("id", "created", "model") if k in completion}
+        usage = completion.get("usage")
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -255,8 +256,13 @@ class SojournerHandler(BaseHTTPRequestHandler):
             emit({**base, "object": "chat.completion.chunk",
                   "choices": [{"index": 0, "delta": {"content": text[i:i + 12]},
                                "finish_reason": None}]})
+        # The final chunk carries the real token usage (OpenAI streams attach
+        # `usage` to the chunk whose finish_reason is set). Streaming clients
+        # (Continue, Cline, ...) read it here, so the "zero-token" claim stays
+        # honest end-to-end instead of only on the non-streaming path.
         emit({**base, "object": "chat.completion.chunk",
-              "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+              "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+              **({"usage": usage} if usage is not None else {})})
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
 
