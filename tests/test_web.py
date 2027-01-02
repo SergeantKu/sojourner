@@ -783,6 +783,56 @@ class EvolutionWebTests(unittest.TestCase):
             evo = EvolutionManager(root=Path(tmp), public_host=True)
             self.assertFalse(evo.enabled)
 
+    def test_disabled_evolution_start_is_403(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            disabled = FakeEvolutionManager(root, enabled=False)
+            httpd = server.build_server(host="127.0.0.1", port=0,
+                                        store=server.ConversationStore(root / "c.json"),
+                                        evolution=disabled)
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{httpd.server_address[1]}"
+            try:
+                req = urllib.request.Request(base + "/api/evolution",
+                                             data=json.dumps({"mode": "dry-run"}).encode(),
+                                             headers={"Content-Type": "application/json"}, method="POST")
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req, timeout=10)
+                self.assertEqual(ctx.exception.code, 403)
+                # sft-import on a disabled manager also 403s
+                req2 = urllib.request.Request(base + "/api/evolution/sft-import",
+                                              data=json.dumps({"records": [{"messages": []}]}).encode(),
+                                              headers={"Content-Type": "application/json"}, method="POST")
+                with self.assertRaises(urllib.error.HTTPError) as ctx2:
+                    urllib.request.urlopen(req2, timeout=10)
+                self.assertEqual(ctx2.exception.code, 403)
+            finally:
+                httpd.shutdown(); httpd.server_close(); thread.join(timeout=3)
+
+    def test_running_job_start_is_409(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manager = FakeEvolutionManager(root, enabled=True)
+            httpd = server.build_server(host="127.0.0.1", port=0,
+                                        store=server.ConversationStore(root / "c.json"),
+                                        evolution=manager)
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{httpd.server_address[1]}"
+            try:
+                with mock.patch.object(manager, "start", side_effect=RuntimeError("已有任务在运行")):
+                    req = urllib.request.Request(base + "/api/evolution",
+                                                 data=json.dumps({"mode": "dry-run"}).encode(),
+                                                 headers={"Content-Type": "application/json"}, method="POST")
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        urllib.request.urlopen(req, timeout=10)
+                    self.assertEqual(ctx.exception.code, 409)
+            finally:
+                httpd.shutdown(); httpd.server_close(); thread.join(timeout=3)
+
 
 class CompanionWebTests(unittest.TestCase):
     """`sojourner launch` also serves the full platform next to the model API."""
