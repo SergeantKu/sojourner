@@ -490,6 +490,19 @@ class FlattenAndRowsTests(unittest.TestCase):
         self.assertIsNone(data_lab.to_number("abc"))
         self.assertIsNone(data_lab.to_number(True))
 
+    def test_to_number_nonfinite_floats_and_currency_only(self):
+        # A non-finite float passed directly must be rejected (isfinite guard).
+        self.assertIsNone(data_lab.to_number(float("nan")))
+        self.assertIsNone(data_lab.to_number(float("inf")))
+        self.assertIsNone(data_lab.to_number(float("-inf")))
+        # A currency symbol with nothing after it strips to empty -> None.
+        self.assertIsNone(data_lab.to_number("¥"))
+        self.assertIsNone(data_lab.to_number("$"))
+        self.assertIsNone(data_lab.to_number("€"))
+        self.assertIsNone(data_lab.to_number("£"))
+        # A lone percent sign (no digits) -> None.
+        self.assertIsNone(data_lab.to_number("%"))
+
     def test_quantile_and_pearson(self):
         self.assertEqual(data_lab._quantile([], 0.5), 0.0)
         self.assertEqual(data_lab._quantile([1.0, 2.0, 3.0], 0.5), 2.0)
@@ -563,6 +576,35 @@ class ApplyOpsBranchTests(unittest.TestCase):
         with self.assertRaises(data_lab.DataError):
             data_lab.apply_ops(self.cols, self.rows, [{"op": "filter", "column": "nope"}])
 
+    def test_filter_eq_ne_startswith_not_empty(self):
+        # eq (case-insensitive), ne, startswith, not_empty branches.
+        rows = [
+            {"a": "Apple", "b": "banana"},
+            {"a": "apple", "b": "berry"},
+            {"a": "cherry", "b": ""},
+        ]
+        cols = ["a", "b"]
+        c, r, _ = data_lab.apply_ops(cols, rows, [{"op": "filter", "column": "a", "condition": "eq", "value": "APPLE"}])
+        self.assertEqual([x["a"] for x in r], ["Apple", "apple"])  # case-insensitive eq
+        c, r, _ = data_lab.apply_ops(cols, rows, [{"op": "filter", "column": "a", "condition": "ne", "value": "apple"}])
+        self.assertEqual([x["a"] for x in r], ["cherry"])
+        c, r, _ = data_lab.apply_ops(cols, rows, [{"op": "filter", "column": "a", "condition": "startswith", "value": "app"}])
+        self.assertEqual([x["a"] for x in r], ["Apple", "apple"])
+        c, r, _ = data_lab.apply_ops(cols, rows, [{"op": "filter", "column": "b", "condition": "not_empty"}])
+        self.assertEqual([x["a"] for x in r], ["Apple", "apple"])
+
+    def test_filter_numeric_comparison_non_numeric_is_false(self):
+        # gt/lt/lte on a non-numeric column -> both sides to_number() to None,
+        # the comparison returns False (row is dropped), never raises.
+        c, r, _ = data_lab.apply_ops(self.cols, self.rows, [{"op": "filter", "column": "b", "condition": "gt", "value": "5"}])
+        self.assertEqual(len(r), 0)
+        # lt with a valid numeric column keeps values strictly below the bound.
+        c, r, _ = data_lab.apply_ops(self.cols, self.rows, [{"op": "filter", "column": "c", "condition": "lt", "value": "30"}])
+        self.assertEqual([x["c"] for x in r], ["10", "20"])
+        # lte inclusive boundary.
+        c, r, _ = data_lab.apply_ops(self.cols, self.rows, [{"op": "filter", "column": "c", "condition": "lte", "value": "20"}])
+        self.assertEqual([x["c"] for x in r], ["10", "20"])
+
     def test_sort_text_and_missing_column(self):
         c, r, _ = data_lab.apply_ops(self.cols, self.rows, [{"op": "sort", "column": "b"}])
         # Empty string sorts before letters (text sort).
@@ -570,11 +612,32 @@ class ApplyOpsBranchTests(unittest.TestCase):
         with self.assertRaises(data_lab.DataError):
             data_lab.apply_ops(self.cols, self.rows, [{"op": "sort", "column": "nope"}])
 
+    def test_sort_numeric_desc(self):
+        # numeric="auto" sorts numerically; the empty (None) value sorts last
+        # ascending because its key is (True, ...) which is greater than (False, ...).
+        rows = [{"v": "10"}, {"v": "2"}, {"v": ""}, {"v": "5"}]
+        c, r, _ = data_lab.apply_ops(["v"], rows, [{"op": "sort", "column": "v", "numeric": "auto"}])
+        self.assertEqual([x["v"] for x in r], ["2", "5", "10", ""])
+        c, r, _ = data_lab.apply_ops(["v"], rows, [{"op": "sort", "column": "v", "numeric": "auto", "desc": True}])
+        self.assertEqual([x["v"] for x in r], ["", "10", "5", "2"])
+
     def test_type_cast_boolean_and_invalid(self):
         c, r, _ = data_lab.apply_ops(self.cols, self.rows, [{"op": "type_cast", "column": "b", "type": "boolean"}])
         self.assertEqual(r[0]["b"], "FALSE")
         with self.assertRaises(data_lab.DataError):
             data_lab.apply_ops(self.cols, self.rows, [{"op": "type_cast", "column": "a", "type": "frobnitz"}])
+
+    def test_type_cast_to_string_and_integer(self):
+        # type_cast to "string" leaves the trimmed value untouched.
+        c, r, _ = data_lab.apply_ops(["v"], [{"v": " 42 "}], [{"op": "type_cast", "column": "v", "type": "string"}])
+        self.assertEqual(r[0]["v"], "42")
+        # type_cast to "integer"/"int" truncates toward zero (int()); non-numeric -> "".
+        c, r, _ = data_lab.apply_ops(["v"], [{"v": "3.7"}, {"v": "abc"}],
+                                     [{"op": "type_cast", "column": "v", "type": "integer"}])
+        self.assertEqual([x["v"] for x in r], ["3", ""])
+        # type_cast on a missing column raises.
+        with self.assertRaises(data_lab.DataError):
+            data_lab.apply_ops(["v"], [{"v": "1"}], [{"op": "type_cast", "column": "nope", "type": "string"}])
 
     def test_normalize_zscore_and_empty(self):
         c, r, _ = data_lab.apply_ops(["v"], [{"v": "10"}, {"v": "20"}, {"v": "30"}],
@@ -587,6 +650,18 @@ class ApplyOpsBranchTests(unittest.TestCase):
     def test_clip_outliers_insufficient_sample(self):
         with self.assertRaises(data_lab.DataError):
             data_lab.apply_ops(["v"], [{"v": "10"}], [{"op": "clip_outliers", "column": "v"}])
+
+    def test_clip_outliers_replaces_extreme_values(self):
+        # A clear outlier is clamped to the IQR boundary; inliers are untouched.
+        rows = [{"v": str(x)} for x in (1, 2, 3, 4, 100)]
+        c, r, _ = data_lab.apply_ops(["v"], rows, [{"op": "clip_outliers", "column": "v"}])
+        self.assertEqual(r[0]["v"], "1")   # inlier unchanged
+        # 100 is clamped down to the upper fence (Q3 + 1.5*IQR).
+        self.assertNotEqual(r[4]["v"], "100")
+        self.assertEqual(r[4]["v"], "7.0")
+        # A column that does not exist raises.
+        with self.assertRaises(data_lab.DataError):
+            data_lab.apply_ops(["v"], rows, [{"op": "clip_outliers", "column": "nope"}])
 
     def test_sample_without_seed_reverses(self):
         rows = [{"a": str(i)} for i in range(5)]
