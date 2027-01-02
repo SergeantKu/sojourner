@@ -72,6 +72,17 @@ class SynthesisTests(unittest.TestCase):
         self.assertEqual(set(difficulty_mix(None)), {"easy", "medium", "hard"})
         self.assertTrue(all(v > 0 for v in difficulty_mix(None).values()))
 
+    def test_disjoint_builder_and_difficulty_weights_fall_back(self):
+        # When the pooled builder's rung is weighted zero, the combined weight
+        # is zero and the sampler must NOT silently degenerate to "always the
+        # first builder" (which would generate tasks whose rung was excluded).
+        # It falls back to a uniform difficulty mix, honouring the builder
+        # selection instead.
+        specs = generate_specs(42, 6, weights={"cli": 1.0}, difficulty_weights={"hard": 1.0})
+        self.assertEqual({s.builder for s in specs}, {"cli"})
+        self.assertEqual(len(specs), 6)  # still generated, no crash / no empty
+        self.assertTrue(all(s.difficulty == "easy" for s in specs))
+
     def test_each_builder_verifies_independently(self):
         # Every generator family must produce tasks that verify on their own,
         # so a newly added builder cannot silently regress the synthesis loop.

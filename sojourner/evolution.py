@@ -405,6 +405,17 @@ def generate_specs(seed: int, count: int, tag_prefix: str = "c",
     # combined weight = builder weight x rung weight (never zero for pooled builders)
     combined = {n: builder_vals[n] * diff_vals[_BUILDER_DIFFICULTY[n]] for n in pool}
     total = sum(combined.values())
+    if total <= 0.0:
+        # The builder weights and difficulty weights selected *disjoint* rungs
+        # (e.g. only ``cli`` pooled, but its "easy" rung weighted zero). Every
+        # combined weight is then zero and the weighted sampler below would
+        # silently degenerate to "always the first builder" — generating tasks
+        # whose rung was explicitly excluded. Fall back to a uniform difficulty
+        # mix so the caller's builder selection still takes effect, but no
+        # zero-weighted difficulty is silently honoured.
+        diff_vals = {d: 1.0 for d in _DIFFICULTIES}
+        combined = {n: builder_vals[n] * diff_vals[_BUILDER_DIFFICULTY[n]] for n in pool}
+        total = sum(combined.values())
     specs: list[TaskSpec] = []
     for index in range(max(0, count)):
         pick = rng.random() * total
