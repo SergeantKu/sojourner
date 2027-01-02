@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "train"))
 
 import eval_agent  # noqa: E402
+from sojourner.checks import all_pass, summarize  # noqa: E402
 
 
 class EvalCheckTests(unittest.TestCase):
@@ -32,6 +33,24 @@ class EvalCheckTests(unittest.TestCase):
     def test_empty_checks_always_pass(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(eval_agent.run_checks(Path(tmp), []), [])
+
+    def test_all_pass_requires_at_least_one_passing_check(self):
+        self.assertFalse(all_pass([]))  # empty is not "all passed"
+        self.assertTrue(all_pass([(True, "a")]))
+        self.assertFalse(all_pass([(True, "a"), (False, "b")]))
+        self.assertFalse(all_pass([(False, "a")]))
+
+    def test_summarize_counts_and_flags(self):
+        summary = summarize([(True, "a"), (False, "b"), (True, "c")])
+        self.assertEqual(summary["passed"], 2)
+        self.assertEqual(summary["total"], 3)
+        self.assertFalse(summary["ok"])
+        self.assertEqual(summary["details"], [
+            {"ok": True, "desc": "a"},
+            {"ok": False, "desc": "b"},
+            {"ok": True, "desc": "c"},
+        ])
+        self.assertTrue(summarize([(True, "x")])["ok"])
 
 
 if __name__ == "__main__":
