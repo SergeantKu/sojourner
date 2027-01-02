@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import unittest
@@ -95,6 +96,95 @@ class EvalLoadAndSummarizeTests(unittest.TestCase):
     def test_summarize_empty(self):
         s = eval_agent.summarize_results([], [])
         self.assertEqual(s, {"by_difficulty": {}, "by_builder": {}})
+
+
+class EvalAgentMainTests(unittest.TestCase):
+    """eval_agent.main model selection, per-task exception degrade and report.
+
+    The HTTP path chooses OpenAICompatLLM; --local-model chooses LocalHFLLM.
+    Both are intercepted so no real model loads, and Agent.run is mocked so the
+    per-task try/except degrade (completed=False on exception) is verifiable.
+    """
+
+    def _write_tasks(self, root: Path) -> Path:
+        path = root / "tasks.jsonl"
+        path.write_text(
+            json.dumps({"id": "t1", "task": "make a", "checks": [], "difficulty": "easy"}) + "\n" +
+            json.dumps({"id": "t2", "task": "make b", "checks": []}) + "\n",
+            encoding="utf-8")
+        return path
+
+    @staticmethod
+    def _mkdir_side_effect(root: Path):
+        """Mock Agent that creates the per-task workspace so report.write_text works."""
+        from unittest import mock
+
+        class _Agent:
+            def __init__(self, llm, ws, policy=None, max_steps=12, trace_dir=None, **kw):
+                ws.mkdir(parents=True, exist_ok=True)
+                self.run = mock.Mock(return_value=mock.Mock(
+                    success=True, final="done", steps=1, messages=[]))
+
+        return _Agent
+
+    def test_http_path_chooses_openai_compat(self):
+        from unittest import mock
+        import sys as _sys
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tasks = self._write_tasks(root)
+            with mock.patch.object(_sys, "argv", ["eval_agent.py", "--tasks", str(tasks),
+                                                  "--workdir", str(root / "runs")]), \
+                 mock.patch("eval_agent.Agent", self._mkdir_side_effect(root)), \
+                 mock.patch("eval_agent.OpenAICompatLLM") as LLM, \
+                 mock.patch("eval_agent.run_checks", return_value=[]), \
+                 mock.patch("eval_agent.Policy"):
+                code = eval_agent.main()
+            LLM.assert_called_once()
+            self.assertEqual(code, 1)  # empty checks -> all_pass False -> passed 0 -> exit 1
+
+    def test_local_model_path_chooses_local_hf(self):
+        from unittest import mock
+        import sys as _sys
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tasks = self._write_tasks(root)
+            with mock.patch.object(_sys, "argv", ["eval_agent.py", "--tasks", str(tasks),
+                                                  "--local-model", "checkpoints/m",
+                                                  "--workdir", str(root / "runs")]), \
+                 mock.patch("eval_agent.Agent", self._mkdir_side_effect(root)), \
+                 mock.patch("sojourner.local_hf.LocalHFLLM") as LLM, \
+                 mock.patch("eval_agent.run_checks", return_value=[(True, "ok")]), \
+                 mock.patch("eval_agent.Policy"):
+                code = eval_agent.main()
+            LLM.assert_called_once_with("checkpoints/m", max_new_tokens=512,
+                                        samples=1, temperature=0.7, device="cuda")
+            self.assertEqual(code, 0)
+
+    def test_agent_exception_degrades_to_incomplete(self):
+        from unittest import mock
+        import sys as _sys
+        import tempfile
+
+        class _BoomAgent:
+            def __init__(self, llm, ws, policy=None, max_steps=12, trace_dir=None, **kw):
+                ws.mkdir(parents=True, exist_ok=True)
+                self.run = mock.Mock(side_effect=RuntimeError("boom"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tasks = self._write_tasks(root)
+            with mock.patch.object(_sys, "argv", ["eval_agent.py", "--tasks", str(tasks),
+                                                  "--workdir", str(root / "runs")]), \
+                 mock.patch("eval_agent.Agent", _BoomAgent), \
+                 mock.patch("eval_agent.OpenAICompatLLM"), \
+                 mock.patch("eval_agent.run_checks", return_value=[(True, "ok")]), \
+                 mock.patch("eval_agent.Policy"):
+                code = eval_agent.main()
+            # both tasks raised -> completed False -> passed 0 -> exit 1
+            self.assertEqual(code, 1)
 
 
 if __name__ == "__main__":

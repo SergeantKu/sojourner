@@ -465,6 +465,48 @@ class TrainGrpoMainTests(unittest.TestCase):
         self.assertTrue(args2.full_ratio)
         self.assertEqual(args2.ref, "r")
 
+    def test_main_requires_torch(self):
+        """Without torch, main() must exit 1 with a clear message (no model load)."""
+        from unittest import mock
+        from train.train_grpo import main
+        from io import StringIO
+        import sys as _sys
+        buf = StringIO()
+        with mock.patch.object(_sys, "argv", ["train_grpo.py", "--base", "m", "--steps", "1"]), \
+             mock.patch.object(_sys, "stdout", buf), \
+             mock.patch.dict("sys.modules", {"torch": None}):
+            code = main()
+        self.assertEqual(code, 1)
+        self.assertIn("torch is required", buf.getvalue())
+
+    def test_main_grows_empty_pool(self):
+        """An empty/missing pool is synthesised before loading any model."""
+        from unittest import mock
+        from train.train_grpo import main
+        from io import StringIO
+        import sys as _sys
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            pool = Path(tmp) / "pool.jsonl"
+            buf = StringIO()
+            # torch import succeeds, but _load_model is intercepted to stop the
+            # run right after the pool is grown (before touching a real model).
+            with mock.patch.object(_sys, "argv",
+                                   ["train_grpo.py", "--base", "m", "--pool", str(pool),
+                                    "--pool-count", "4", "--steps", "1"]), \
+                 mock.patch.object(_sys, "stdout", buf), \
+                 mock.patch("train.train_grpo._load_model",
+                            side_effect=SystemExit(0)):
+                try:
+                    code = main()
+                except SystemExit as exc:
+                    code = exc.code
+            self.assertEqual(code, 0)
+            self.assertTrue(pool.is_file())
+            self.assertGreater(len(pool.read_text(encoding="utf-8").splitlines()), 0)
+            self.assertIn("pool empty", buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
