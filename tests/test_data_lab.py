@@ -425,6 +425,31 @@ class DataHttpTests(unittest.TestCase):
     def test_dataset_get_preview_404(self):
         self._expect_error("GET", "/api/data/datasets/no-such-id", 404)
 
+    def test_dataset_transform_non_table_400(self):
+        # A code dataset cannot be table-cleaned.
+        status, body = self._post("/api/data/paste",
+            json.dumps({"name": "code.py", "content": "def f(): pass"}).encode(),
+            {"Content-Type": "application/json"})
+        did = body["dataset"]["id"]
+        self._expect_error("POST", f"/api/data/datasets/{did}/transform", 400,
+                           json.dumps({"ops": [{"op": "dedupe"}]}).encode())
+
+    def test_dataset_transform_no_ops_400(self):
+        status, body = self._post("/api/data/paste",
+            json.dumps({"name": "d.csv", "content": "a\n1\n"}).encode(),
+            {"Content-Type": "application/json"})
+        did = body["dataset"]["id"]
+        # no ops and no preset -> "请提供至少一条清洗算子"
+        self._expect_error("POST", f"/api/data/datasets/{did}/transform", 400, b"{}")
+
+    def test_dataset_transform_ops_not_list_400(self):
+        status, body = self._post("/api/data/paste",
+            json.dumps({"name": "d.csv", "content": "a\n1\n"}).encode(),
+            {"Content-Type": "application/json"})
+        did = body["dataset"]["id"]
+        self._expect_error("POST", f"/api/data/datasets/{did}/transform", 400,
+                           json.dumps({"ops": "not-a-list"}).encode())
+
 
 class FlattenAndRowsTests(unittest.TestCase):
     def test_flatten_none_becomes_empty(self):
