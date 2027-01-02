@@ -493,8 +493,16 @@ def sanitize_settings(settings: dict) -> dict:
     return result
 
 
-def resolve_backend(payload: dict) -> tuple[str, str, str, str]:
-    """Return (backend, base_url, api_key, model)."""
+def resolve_backend(payload: dict, public_host: bool = False) -> tuple[str, str, str, str]:
+    """Return (backend, base_url, api_key, model).
+
+    ``public_host`` is set when the server is bound for public access. On a
+    public deployment the custom API base comes straight from the client's
+    request body, so a literal private/internal address must be refused —
+    otherwise any visitor could use the endpoint as an SSRF pivot to probe the
+    host's LAN or cloud metadata. A personal loopback/LAN deployment (where
+    the client *is* the operator) keeps the private-address allowance.
+    """
     requested = str(payload.get("backend") or DEFAULT_BACKEND).lower()
     local_url = str(payload.get("local_url") or DEFAULT_LOCAL_URL)
     api_base = str(payload.get("api_base") or DEFAULT_API_BASE)
@@ -508,7 +516,9 @@ def resolve_backend(payload: dict) -> tuple[str, str, str, str]:
         # so a loopback/private endpoint is legitimate (e.g. a local model or a
         # self-hosted gateway).  We still reject non-http(s) schemes, metadata
         # hosts and malformed hosts to block the SSRF-by-configuration case.
-        if not safe_url(api_base, allow_private=True):
+        # On a public bind, though, the address is attacker-controlled input, so
+        # private/literal-internal targets are refused outright.
+        if not safe_url(api_base, allow_private=not public_host):
             raise ValueError("自定义 API 地址无效或指向了不允许访问的地址")
         return "custom", api_base, api_key, model
     if requested == "local":
@@ -1485,7 +1495,7 @@ class WebHandler(BaseHTTPRequestHandler):
 
     def _chat(self, payload: dict) -> None:
         try:
-            resolved = resolve_backend(payload)
+            resolved = resolve_backend(payload, public_host=self.public_host)
         except ValueError as exc:
             self._err(400, str(exc))
             return

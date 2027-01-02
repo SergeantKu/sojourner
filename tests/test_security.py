@@ -134,6 +134,22 @@ class HostValidationTests(unittest.TestCase):
                                                  "api_base": "https://api.example.com/v1"})[0],
                          "custom")
 
+    def test_resolve_backend_public_rejects_private_custom_api(self):
+        # On a public bind the custom api_base is client-supplied, so a literal
+        # private/internal address must be refused (SSRF pivot), while a public
+        # host stays allowed.
+        for base in ("http://127.0.0.1:6379/v1", "http://10.0.0.1/v1",
+                     "http://192.168.1.1/v1", "http://169.254.169.254/v1",
+                     "http://[::1]/v1"):
+            with self.assertRaises(ValueError, msg=base):
+                server.resolve_backend({"backend": "custom", "api_base": base},
+                                       public_host=True)
+        self.assertEqual(
+            server.resolve_backend({"backend": "custom",
+                                    "api_base": "https://api.deepseek.com/v1"},
+                                   public_host=True)[0],
+            "custom")
+
 
 class HttpHardeningTests(unittest.TestCase):
     """End-to-end checks that the hardened handler actually rejects bad input."""
