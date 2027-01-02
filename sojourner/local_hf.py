@@ -15,6 +15,8 @@ runs where one greedy sample falls into a degenerate loop.
 
 from __future__ import annotations
 
+import threading
+
 from .llm import ChatModel, LLMResponse
 from .native_format import EOS, parse_assistant_output, render_transcript
 
@@ -41,6 +43,11 @@ class LocalHFLLM(ChatModel):
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
         self.torch = torch
+        # Serialize model.generate() calls: PyTorch inference is not thread-safe
+        # on a single small GPU (two concurrent requests contend for VRAM and
+        # OOM/crash the process). serve.py uses ThreadingHTTPServer, so this lock
+        # is the single choke point that keeps concurrent chat requests safe.
+        self._infer_lock = threading.Lock()
         self.model = str(model_path)  # string name used for trace metadata
         self.max_new_tokens = max_new_tokens
         self.samples = max(1, int(samples))
@@ -97,19 +104,23 @@ class LocalHFLLM(ChatModel):
         # structured generation repeats template markers every step — never
         # anti-repeat it; the tuning is for plain chat only
         anti_repeat = tools is None
-        if self.samples <= 1:
-            reasoning, content, calls = parse_assistant_output(
-                self._generate(encoded, sampling=False, anti_repeat=anti_repeat))
-            return LLMResponse(content=content, tool_calls=calls, reasoning=reasoning)
+        # Hold the inference lock across every generate() call: encoding is cheap
+        # and thread-safe, but running the model is not, so the whole
+        # tokenize->generate->decode sequence is serialized per request.
+        with self._infer_lock:
+            if self.samples <= 1:
+                reasoning, content, calls = parse_assistant_output(
+                    self._generate(encoded, sampling=False, anti_repeat=anti_repeat))
+                return LLMResponse(content=content, tool_calls=calls, reasoning=reasoning)
 
-        responses: list[LLMResponse] = []
-        for attempt in range(self.samples):
-            if self.seed is not None:
-                self.torch.manual_seed(self.seed + attempt)
-            reasoning, content, calls = parse_assistant_output(
-                self._generate(encoded, sampling=True, anti_repeat=anti_repeat))
-            response = LLMResponse(content=content, tool_calls=calls, reasoning=reasoning)
-            responses.append(response)
-            if calls:  # first candidate with a valid tool call is good enough
-                break
-        return pick_best(responses)
+            responses: list[LLMResponse] = []
+            for attempt in range(self.samples):
+                if self.seed is not None:
+                    self.torch.manual_seed(self.seed + attempt)
+                reasoning, content, calls = parse_assistant_output(
+                    self._generate(encoded, sampling=True, anti_repeat=anti_repeat))
+                response = LLMResponse(content=content, tool_calls=calls, reasoning=reasoning)
+                responses.append(response)
+                if calls:  # first candidate with a valid tool call is good enough
+                    break
+            return pick_best(responses)

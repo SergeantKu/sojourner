@@ -20,7 +20,7 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 
 | 项目状态 | |
 | --- | --- |
-| 离线单测 | 193 项，全部通过（无需 API / GPU） |
+| 离线单测 | 195 项，全部通过（无需 API / GPU） |
 | 作者 | Shaojun Gu |
 | 许可证 | MIT（代码、SFT 数据、适配器权重） |
 | 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，84 步 / 16.8 分钟 |
@@ -271,6 +271,7 @@ curl http://127.0.0.1:8765/v1/chat/completions -H "Content-Type: application/jso
 - 端点：`GET /`（本地聊天页）、`GET /ui`、`GET /v1/models`、`GET /health`、`POST /v1/chat/completions`
   （仅 `stream=false`；`tools` 透传，工具调用以 OpenAI `tool_calls` 格式返回）。
 - 可选 `--api-key` 要求 `Authorization: Bearer <key>`；默认只监听 `127.0.0.1`。
+- 本地推理带互斥锁串行化 `generate()`：PyTorch 在单张小显卡上并发推理会争抢显存导致 OOM/崩溃，锁保证并发 `chat` 请求排队执行、稳定不崩。
 - 全部推理在本机完成：不联网、不消耗任何 AI 平台 token、可无限次调用；费用只有自己的电和硬件。
 - 局限：当前 1.5B 权重仍处于「协议可跑、任务能力很弱」阶段（种子评测 0/4），适合本地协议演示或换更强底座后的接入层；不要期待它替代云端大模型。
 
