@@ -1123,6 +1123,34 @@ class ChatModesTests(unittest.TestCase):
         self.assertTrue(any((c.get("choices") or [{}])[0].get("tool_calls")
                             for c in chunks))
 
+    def test_sse_corrupt_line_is_skipped(self):
+        # A malformed data: line inside an SSE stream is skipped, not fatal.
+        raw = ("data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\n"
+               "data: not-json\n\n"
+               "data: {\"choices\":[{\"delta\":{\"content\":\"的\"}}]}\n\n"
+               "data: [DONE]\n\n").encode()
+        class SSEResp(io.BytesIO):
+            headers = {"Content-Type": "text/event-stream"}
+        def fake_upstream(base_url, api_key, payload):
+            return SSEResp(raw)
+        with self.mock.patch.object(server, "_upstream_call", fake_upstream):
+            chunks = list(server.iter_chat_chunks(
+                {"messages": [{"role": "user", "content": "hi"}],
+                 "backend": "custom", "api_base": "http://127.0.0.1:9/v1"}))
+        text = "".join((c.get("choices") or [{}])[0].get("delta", {}).get("content", "")
+                       for c in chunks)
+        self.assertEqual(text, "好的")
+
+    def test_non_openai_upstream_response_yields_error(self):
+        # A 200 with a body that is not JSON / OpenAI-shaped -> clear error.
+        def fake_upstream(base_url, api_key, payload):
+            return self.FakeResp(b"<html>this is not json</html>")
+        with self.mock.patch.object(server, "_upstream_call", fake_upstream):
+            chunks = list(server.iter_chat_chunks(
+                {"messages": [{"role": "user", "content": "hi"}],
+                 "backend": "custom", "api_base": "http://127.0.0.1:9/v1"}))
+        self.assertIn("非 OpenAI 格式", chunks[-1]["error"]["message"])
+
 
 class PureFunctionEdgeTests(unittest.TestCase):
     """Boundary branches of the server module's pure helpers (offline)."""
@@ -1488,6 +1516,49 @@ class HandlerMethodTests(unittest.TestCase):
             self.assertEqual(server.main(), 0)
         fake_httpd.server_close.assert_called_once()
         self.assertTrue(any("\nstopped" in c[0][0] for c in mprint.call_args_list))
+
+    def test_drain_body_reads_and_discards(self):
+        from unittest import mock
+        h = self._handler()
+        h.headers["Content-Length"] = "10"
+        h.rfile = mock.Mock()
+        h.rfile.read.return_value = b"0123456789"
+        h._drain_body()  # no exception, body drained
+        # reads exactly the remaining length once
+        h.rfile.read.assert_called_once_with(10)
+
+    def test_drain_body_bad_content_length_is_ignored(self):
+        from unittest import mock
+        h = self._handler()
+        h.headers["Content-Length"] = "not-a-number"
+        h.rfile = mock.Mock()
+        h._drain_body()  # should not raise, and should not read
+        h.rfile.read.assert_not_called()
+
+    def test_post_token_required_returns_401(self):
+        from unittest import mock
+        h = self._handler()
+        h.public_host = True
+        h.send_response = mock.Mock(); h.send_header = mock.Mock(); h.end_headers = mock.Mock()
+        h.wfile = mock.Mock()
+        h.rfile = mock.Mock()
+        h.rfile.read.return_value = b""
+        with mock.patch.object(server, "ACCESS_TOKEN", "secret-token"):
+            h.do_POST()
+        # 401 was sent (via _err -> _json -> _send_bytes -> send_response(401))
+        h.send_response.assert_called_once_with(401)
+
+    def test_delete_token_required_returns_401(self):
+        from unittest import mock
+        h = self._handler()
+        h.public_host = True
+        h.send_response = mock.Mock(); h.send_header = mock.Mock(); h.end_headers = mock.Mock()
+        h.wfile = mock.Mock()
+        h.rfile = mock.Mock()
+        h.rfile.read.return_value = b""
+        with mock.patch.object(server, "ACCESS_TOKEN", "secret-token"):
+            h.do_DELETE()
+        h.send_response.assert_called_once_with(401)
 
 
 if __name__ == "__main__":

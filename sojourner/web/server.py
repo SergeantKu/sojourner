@@ -930,6 +930,24 @@ class WebHandler(BaseHTTPRequestHandler):
     def _err(self, status: int, message: str) -> None:
         self._json(status, {"error": {"message": message}})
 
+    def _drain_body(self) -> None:
+        """Read the request body before erroring out.
+
+        Replying while the client is still sending its body makes the OS reset
+        the connection (Windows reports 10053) before the client can read the
+        error response; draining first keeps short-lived error replies reliable.
+        """
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        remaining = max(0, min(length, MAX_BODY))
+        while remaining > 0:
+            chunk = self.rfile.read(min(remaining, 65536))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+
     def _body(self, max_bytes: int = MAX_BODY) -> dict:
         try:
             length = int(self.headers.get("Content-Length") or 0)
