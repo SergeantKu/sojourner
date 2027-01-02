@@ -337,6 +337,13 @@ class DataHttpTests(unittest.TestCase):
         with urllib.request.urlopen(req, timeout=10) as r:
             self.assertEqual(r.status, 200)
 
+    def test_datasets_list_endpoint(self):
+        csv = "name,age\nAlice,23\n"
+        self._upload("people.csv", csv.encode())
+        status, raw, _ = self._get("/api/data/datasets")
+        self.assertEqual(status, 200)
+        self.assertIn("datasets", json.loads(raw))
+
     def test_upload_validation_and_origin(self):
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             self._post("/api/data/upload", b"x" * (data_lab.MAX_FILE_BYTES + 1),

@@ -1062,6 +1062,14 @@ class ChatModesTests(unittest.TestCase):
             finally:
                 httpd.shutdown(); httpd.server_close(); thread.join(timeout=3)
 
+    def test_empty_messages_yield_error_chunk(self):
+        # validate_messages raises ValueError on empty list; iter_chat_chunks
+        # converts that into a single error chunk (code 400) instead of crashing.
+        chunks = list(server.iter_chat_chunks({"messages": []}))
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(chunks[0]["error"]["code"], 400)
+        self.assertIn("messages", chunks[0]["error"]["message"])
+
     def test_system_prompt_prepended_to_upstream(self):
         captured = {}
         def fake_upstream(base_url, api_key, payload):
@@ -1585,6 +1593,43 @@ class HandlerMethodTests(unittest.TestCase):
         h._drain_body()  # should not raise, and should not read
         h.rfile.read.assert_not_called()
 
+    def test_drain_body_stops_on_early_eof(self):
+        from unittest import mock
+        h = self._handler()
+        h.headers["Content-Length"] = "10"
+        h.rfile = mock.Mock()
+        h.rfile.read.return_value = b""  # client closed mid-body
+        h._drain_body()  # no exception, loop breaks on empty read
+        h.rfile.read.assert_called_once_with(10)
+
+    def test_parse_range_missing_returns_none(self):
+        h = self._handler()
+        self.assertIsNone(h._parse_range(100))
+
+    def test_parse_range_invalid_formats(self):
+        for rng in ("bytes=abc", "bytes=1-2-3", "items=0-9", "bytes=-", "bytes=-0"):
+            h = self._handler()
+            h.headers["Range"] = rng
+            self.assertEqual(h._parse_range(100), "invalid", rng)
+
+    def test_parse_range_suffix_and_bounds(self):
+        # suffix range: last N bytes
+        h = self._handler()
+        h.headers["Range"] = "bytes=-10"
+        self.assertEqual(h._parse_range(100), (90, 99))
+        # start beyond size -> invalid
+        h2 = self._handler()
+        h2.headers["Range"] = "bytes=200-"
+        self.assertEqual(h2._parse_range(100), "invalid")
+        # start > end -> invalid
+        h3 = self._handler()
+        h3.headers["Range"] = "bytes=50-10"
+        self.assertEqual(h3._parse_range(100), "invalid")
+        # open-ended start -> to end of file
+        h4 = self._handler()
+        h4.headers["Range"] = "bytes=95-"
+        self.assertEqual(h4._parse_range(100), (95, 99))
+
     def test_post_token_required_returns_401(self):
         from unittest import mock
         h = self._handler()
@@ -1685,6 +1730,66 @@ class HandlerMethodTests(unittest.TestCase):
                                side_effect=KeyError("nope")):
             h._download("missing.zip")
         h._err.assert_called_once_with(404, "download not found")
+
+    def _streaming_handler(self):
+        from unittest import mock
+        h = self._handler()
+        h.public_host = False
+        h.send_response = mock.Mock()
+        h.send_header = mock.Mock()
+        h.end_headers = mock.Mock()
+        h.wfile = mock.Mock()
+        h._security_headers = mock.Mock(return_value={"X-Test": "1"})
+        return h
+
+    def _broken_generator(self, exc):
+        def gen():
+            yield {"choices": [{"delta": {"content": "hi"}}]}
+            raise exc
+        return gen()
+
+    def test_chat_stream_broken_pipe_is_silent(self):
+        from unittest import mock
+        for exc in (BrokenPipeError("gone"), ConnectionResetError("reset")):
+            h = self._streaming_handler()
+            payload = {"messages": [{"role": "user", "content": "hi"}], "stream": True}
+            with mock.patch.object(server, "resolve_backend",
+                                   return_value=("demo", "", "", "m")), \
+                 mock.patch.object(server, "iter_chat_chunks",
+                                   return_value=self._broken_generator(exc)):
+                h._chat(payload)
+            # broken pipe/reset: no error frame written, no exception raised
+            self.assertFalse(any(b"error" in c[0][0] for c in h.wfile.write.call_args_list))
+
+    def test_chat_stream_exception_writes_error_frame(self):
+        from unittest import mock
+        h = self._streaming_handler()
+        payload = {"messages": [{"role": "user", "content": "hi"}], "stream": True}
+        with mock.patch.object(server, "resolve_backend",
+                               return_value=("demo", "", "", "m")), \
+             mock.patch.object(server, "iter_chat_chunks",
+                               return_value=self._broken_generator(RuntimeError("boom"))):
+            h._chat(payload)
+        writes = [c[0][0] for c in h.wfile.write.call_args_list]
+        self.assertTrue(any(b"error" in w for w in writes))
+        self.assertIn(b"[DONE]", writes[-1])
+
+    def test_evolution_stream_broken_pipe_is_silent(self):
+        from unittest import mock
+        h = self._streaming_handler()
+        h.evolution = mock.Mock()
+        h.evolution.get_job.side_effect = BrokenPipeError("gone")
+        h._evolution_stream("job1")
+        # broken pipe during stream: no exception propagates, no error frame
+        self.assertFalse(any(b"error" in c[0][0] for c in h.wfile.write.call_args_list))
+
+    def test_data_upload_invalid_content_length_is_400(self):
+        from unittest import mock
+        h = self._handler()
+        h.headers["Content-Length"] = "not-a-number"
+        h._err = mock.Mock()
+        h._data_upload()
+        h._err.assert_called_once_with(400, "invalid Content-Length")
 
 
 if __name__ == "__main__":
