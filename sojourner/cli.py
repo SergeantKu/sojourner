@@ -196,14 +196,15 @@ def build_parser() -> argparse.ArgumentParser:
                      help="sampling temperature used when --samples > 1")
     run.add_argument("--device", choices=("cuda", "cpu"), default="cuda",
                      help="device for --local-model (cpu uses fp32 and is slow but needs no GPU)")
-    run.add_argument("--max-steps", type=int, default=12)
+    run.add_argument("--max-steps", type=int, default=12,
+                     help="agent loop step cap before the run stops")
     run.add_argument("--quiet", action="store_true", help="do not print per-step progress lines")
     run.add_argument("--trace-dir", default=None, help="where to write trace jsonl (default: <ws>/.sojourner/traces)")
     run.set_defaults(func=_cmd_run)
 
     export = sub.add_parser("export", help="export successful traces as SFT jsonl")
     export.add_argument("trace", help="trace file or directory")
-    export.add_argument("-o", "--out", required=True)
+    export.add_argument("-o", "--out", required=True, help="output SFT jsonl path")
     export.set_defaults(func=_cmd_export)
 
     def add_serve_args(p: argparse.ArgumentParser, default_model: str | None) -> None:
@@ -212,11 +213,14 @@ def build_parser() -> argparse.ArgumentParser:
                        help="path to a merged local checkpoint (fp16)")
         p.add_argument("--model-name", default="sojourner-1.5b", help="model id reported by /v1/models")
         p.add_argument("--host", default="127.0.0.1", help="bind address (default: localhost only)")
-        p.add_argument("--port", type=int, default=8765)
-        p.add_argument("--max-new-tokens", type=int, default=512)
+        p.add_argument("--port", type=int, default=8765, help="endpoint listen port")
+        p.add_argument("--max-new-tokens", type=int, default=512,
+                       help="generation cap (tool calls can be long)")
         p.add_argument("--samples", type=int, default=1, help="best-of-N candidates per reply (1 = greedy)")
-        p.add_argument("--temperature", type=float, default=0.7)
-        p.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
+        p.add_argument("--temperature", type=float, default=0.7,
+                       help="sampling temperature used when --samples > 1")
+        p.add_argument("--device", choices=("cuda", "cpu"), default="cuda",
+                       help="device to run the model on (cpu uses fp32 and is slow but needs no GPU)")
         p.add_argument("--api-key", default=None, help="optional Bearer token clients must send")
         p.add_argument("--web-port", type=int, default=None,
                        help="also serve the full web platform on this port (default: --port + 1; 0 disables)")
@@ -242,25 +246,34 @@ def build_parser() -> argparse.ArgumentParser:
                         help="only synthesise + verify data (CPU only, no training/eval)")
     evolve.add_argument("--per-cycle", type=int, default=6, help="synthesised tasks per cycle")
     evolve.add_argument("--seed", type=int, default=42, help="base RNG seed (deterministic tasks)")
-    evolve.add_argument("--base", default="models/DeepSeek-R1-Distill-Qwen-1.5B")
-    evolve.add_argument("--seed-sft", default="data/sft.jsonl")
-    evolve.add_argument("--auto-sft", default="data/auto_sft.jsonl")
-    evolve.add_argument("--state-dir", default="evolution")
-    evolve.add_argument("--best-model", default="checkpoints/sojourner-lora-merged")
-    evolve.add_argument("--epochs", type=float, default=2.0)
+    evolve.add_argument("--base", default="models/DeepSeek-R1-Distill-Qwen-1.5B",
+                        help="base model (HF id or local path) to fine-tune each cycle")
+    evolve.add_argument("--seed-sft", default="data/sft.jsonl",
+                        help="seed SFT data JSONL (hand-authored examples)")
+    evolve.add_argument("--auto-sft", default="data/auto_sft.jsonl",
+                        help="auto-verified SFT data JSONL (appended each cycle)")
+    evolve.add_argument("--state-dir", default="evolution",
+                        help="directory for cycle state, history and logs")
+    evolve.add_argument("--best-model", default="checkpoints/sojourner-lora-merged",
+                        help="path of the currently promoted (best) merged model")
+    evolve.add_argument("--epochs", type=float, default=2.0,
+                        help="SFT epochs per candidate (overridden by --max-steps when set)")
     evolve.add_argument("--max-steps", type=int, default=-1, help="training step cap; -1 = use --epochs")
-    evolve.add_argument("--lr", type=float, default=1.5e-4)
-    evolve.add_argument("--max-len", type=int, default=1024)
-    evolve.add_argument("--grad-accum", type=int, default=2)
-    evolve.add_argument("--eval-limit", type=int, default=4)
-    evolve.add_argument("--eval-max-steps", type=int, default=8)
+    evolve.add_argument("--lr", type=float, default=1.5e-4, help="SFT learning rate")
+    evolve.add_argument("--max-len", type=int, default=1024, help="SFT sequence length cap")
+    evolve.add_argument("--grad-accum", type=int, default=2, help="SFT gradient accumulation steps")
+    evolve.add_argument("--eval-limit", type=int, default=4, help="tasks evaluated per cycle")
+    evolve.add_argument("--eval-max-steps", type=int, default=8, help="agent steps per evaluation rollout")
     evolve.add_argument("--eval-pool", default=None,
                         help="evaluate against a persistent task pool instead of seed_tasks")
-    evolve.add_argument("--samples", type=int, default=1)
-    evolve.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
+    evolve.add_argument("--samples", type=int, default=1,
+                        help="best-of-N candidates per reply (1 = greedy)")
+    evolve.add_argument("--device", choices=("cuda", "cpu"), default="cuda",
+                        help="device to run the model on")
     evolve.add_argument("--self-play", action="store_true",
                         help="also collect verified rollouts from the current best model (slow)")
-    evolve.add_argument("--self-play-attempts", type=int, default=1)
+    evolve.add_argument("--self-play-attempts", type=int, default=1,
+                        help="rollout attempts per self-play task")
     evolve.add_argument("--self-play-fixed", action="store_true",
                         help="self-play on the fixed data/selfplay_tasks.jsonl list instead of "
                              "freshly synthesised tasks (default: synthesise)")
@@ -278,7 +291,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="keep cycling until a STOP file appears or the stall limit hits")
     evolve.add_argument("--stall-limit", type=int, default=3,
                         help="stop endless evolution after N consecutive cycles without promotion (0 = never)")
-    evolve.add_argument("--quiet", action="store_true")
+    evolve.add_argument("--quiet", action="store_true", help="suppress per-cycle log lines")
     evolve.set_defaults(func=_cmd_evolve)
     return parser
 
