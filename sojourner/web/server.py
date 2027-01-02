@@ -68,7 +68,7 @@ from pathlib import Path
 
 from . import data_lab, downloads, web_search
 from .evolution_jobs import EvolutionManager
-from .security import RateLimiter, client_ip, is_public_host, safe_url
+from .security import RateLimiter, client_ip, safe_url
 
 HERE = Path(__file__).resolve().parent
 STATIC_DIR = HERE / "static"
@@ -130,6 +130,9 @@ STARTERS = [
 
 # Shared message-shape validation lives in sojourner.protocol so the OpenAI
 # API server (serve.py) and this web server reject malformed messages alike.
+# VALID_ROLES / MAX_MESSAGES / MAX_MESSAGE_CHARS are re-exported so both the
+# local serve.py and the web server share the exact same protocol constants
+# (verified by test_protocol), rather than drifting into private copies.
 from ..protocol import VALID_ROLES, MAX_MESSAGES, MAX_MESSAGE_CHARS, validate_messages  # noqa: E402
 # Cap on total history we forward to a backend (safety margin under the 1.5B
 # context). Older messages are trimmed front-to-back, newest always kept.
@@ -830,7 +833,6 @@ class WebHandler(BaseHTTPRequestHandler):
 
     def _gate(self) -> None:
         """Serve the access-token gate page (HTML form that sets the cookie)."""
-        token = urllib.parse.quote(ACCESS_TOKEN, safe="")
         html = (
             "<!doctype html><html lang=\"zh\"><head><meta charset=\"utf-8\">"
             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"

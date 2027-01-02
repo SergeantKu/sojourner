@@ -8,7 +8,6 @@ Model weights are streamed on demand from local checkpoints when present.
 from __future__ import annotations
 
 import hashlib
-import io
 import os
 import socket
 import struct

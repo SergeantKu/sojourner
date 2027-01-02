@@ -235,7 +235,6 @@ def _edit_fix_spec(rng: random.Random, tag: str) -> TaskSpec:
     target = rng.randint(2, 9)
     # seed a *wrong* transform function that the model must fix
     broken = (f"def transform(n):\n    return n * {target}  # BUG: missing offset\n")
-    fixed = (f"def transform(n):\n    return n * {target} + {target}\n")
     arg = rng.randint(1, 15)
     expected = arg * target + target
     task = (f"{stem}.py already exists but its transform(n) is buggy: it returns n * {target} "
@@ -262,7 +261,6 @@ def _json_csv_spec(rng: random.Random, tag: str) -> TaskSpec:
     stem = f"conv_{tag}"
     n = rng.randint(3, 5)
     rows = [{"id": i, "name": f"item{i}", "score": rng.randint(0, 100)} for i in range(n)]
-    import json as _json
     expected = ",".join(f"{r['id']}:{r['score']}" for r in rows)
     code = ("import csv, json, sys\n\n"
             "def csv_to_json(path):\n"

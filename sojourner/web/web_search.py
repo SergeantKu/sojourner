@@ -26,7 +26,7 @@ import urllib.parse
 import urllib.request
 import zlib
 
-from .security import is_public_host, safe_url
+from .security import safe_url
 
 USER_AGENT = ("Mozilla/5.0 (compatible; SojournerAI/0.1; "
               "+https://sojourner-ai.com)")
