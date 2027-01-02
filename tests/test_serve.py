@@ -141,10 +141,51 @@ class ServeTests(unittest.TestCase):
             b"\r\n"
             b"{}"
         )
-        resp = s.recv(4096).decode("utf-8", "replace")
+        resp = b""
+        s.settimeout(5)
+        try:
+            while True:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                resp += chunk
+        except socket.timeout:
+            pass
         s.close()
-        self.assertIn("413", resp.split("\r\n", 1)[0])
-        self.assertIn("too large", resp)
+        resp_text = resp.decode("utf-8", "replace")
+        self.assertIn("413", resp_text.split("\r\n", 1)[0])
+        self.assertIn("too large", resp_text)
+
+    def test_negative_content_length_is_clamped(self):
+        # "Content-Length: -1" is invalid; read(-1) means "read to EOF" and would
+        # block. The server must clamp it and respond instead of hanging.
+        import socket
+        self.start(LLMResponse(content="ok"))
+        port = self.httpd.server_address[1]
+        s = socket.create_connection(("127.0.0.1", port), timeout=10)
+        s.sendall(
+            b"POST /v1/chat/completions HTTP/1.1\r\n"
+            b"Host: 127.0.0.1\r\n"
+            b"Content-Type: application/json\r\n"
+            b"Content-Length: -1\r\n"
+            b"\r\n"
+            b'{"messages": [{"role": "user", "content": "hi"}]}'
+        )
+        s.shutdown(socket.SHUT_WR)  # signal EOF so read(-1) would terminate
+        resp = b""
+        s.settimeout(5)
+        try:
+            while True:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                resp += chunk
+        except socket.timeout:
+            pass
+        s.close()
+        # Clamped to 0 -> empty body -> 400 (messages must be a non-empty list),
+        # not a hang and not a crash.
+        self.assertIn("400", resp.decode("utf-8", "replace").split("\r\n", 1)[0])
 
     def test_stream_true_returns_sse(self):
         self.start(LLMResponse(content="hello stream"))

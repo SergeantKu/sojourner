@@ -95,6 +95,7 @@ class SojournerHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(body)
+        self.wfile.flush()
 
     def _error(self, status: int, message: str, kind: str = "invalid_request_error") -> None:
         self._send_json(status, {"error": {"message": message, "type": kind}})
@@ -141,6 +142,7 @@ class SojournerHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
+        self.wfile.flush()
 
     def do_GET(self) -> None:
         path = self._path()
@@ -167,7 +169,11 @@ class SojournerHandler(BaseHTTPRequestHandler):
             self._error(401, "invalid or missing API key", "authentication_error")
             return
         try:
-            length = int(self.headers.get("Content-Length") or 0)
+            # A negative Content-Length is invalid per RFC 7230; clamp it so a
+            # malicious "Content-Length: -1" cannot reach read(-1), which means
+            # "read to EOF" and would block the worker waiting for a body that
+            # never arrives (the same DoS class as the oversized-length guard).
+            length = max(0, int(self.headers.get("Content-Length") or 0))
             if length > MAX_BODY_BYTES:
                 # Reject before reading: draining a claimed multi-GB body would
                 # itself block the worker, so refuse and close the connection.
