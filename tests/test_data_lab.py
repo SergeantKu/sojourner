@@ -347,6 +347,84 @@ class DataHttpTests(unittest.TestCase):
             urllib.request.urlopen(req, timeout=10)
         self.assertEqual(ctx.exception.code, 403)
 
+    def _expect_error(self, method, path, code, body=None, headers=None):
+        req = urllib.request.Request(self.base + path, data=body, headers=headers or {}, method=method)
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=10)
+        self.assertEqual(ctx.exception.code, code, f"{method} {path}")
+
+    def test_dataset_invalid_id_400(self):
+        self._expect_error("GET", "/api/data/datasets/../etc", 400)
+
+    def test_dataset_analyze_get_404_and_non_table(self):
+        self._expect_error("GET", "/api/data/datasets/no-such/analyze", 404)
+        # A code dataset cannot be analysed as a table.
+        status, body = self._post("/api/data/paste",
+            json.dumps({"name": "code.py", "content": "def f(): pass"}).encode(),
+            {"Content-Type": "application/json"})
+        did = body["dataset"]["id"]
+        self._expect_error("GET", f"/api/data/datasets/{did}/analyze", 400)
+
+    def test_dataset_analyze_post_action(self):
+        # POST /api/data/datasets/{did}/analyze (the JSON-body variant).
+        status, body = self._post("/api/data/paste",
+            json.dumps({"name": "d.csv", "content": "g,v\nA,10\nA,20\nB,5\n"}).encode(),
+            {"Content-Type": "application/json"})
+        did = body["dataset"]["id"]
+        status, body = self._post(f"/api/data/datasets/{did}/analyze",
+            json.dumps({"group_by": "g", "agg": "mean", "value_col": "v"}).encode(),
+            {"Content-Type": "application/json"})
+        self.assertEqual(status, 200)
+        self.assertIn("analysis", body)
+
+    def test_dataset_analyze_post_non_table_400(self):
+        status, body = self._post("/api/data/paste",
+            json.dumps({"name": "code.py", "content": "def f(): pass"}).encode(),
+            {"Content-Type": "application/json"})
+        did = body["dataset"]["id"]
+        self._expect_error("POST", f"/api/data/datasets/{did}/analyze", 400, b"{}")
+
+    def test_dataset_sheet_not_found_404(self):
+        status, body = self._post("/api/data/paste",
+            json.dumps({"name": "d.csv", "content": "a,b\n1,2\n"}).encode(),
+            {"Content-Type": "application/json"})
+        did = body["dataset"]["id"]
+        self._expect_error("POST", f"/api/data/datasets/{did}/sheet", 404,
+                           json.dumps({"sheet": "NoSuchSheet"}).encode())
+
+    def test_dataset_post_unknown_data_path_404(self):
+        self._expect_error("POST", "/api/data/datasets/abc/def/ghi", 404, b"{}")
+
+    def test_dataset_delete_and_clear(self):
+        status, body = self._post("/api/data/paste",
+            json.dumps({"name": "d.csv", "content": "a\n1\n"}).encode(),
+            {"Content-Type": "application/json"})
+        did = body["dataset"]["id"]
+        # delete a non-existent dataset -> 404
+        self._expect_error("DELETE", "/api/data/datasets/no-such-id", 404)
+        # delete the real one -> 200
+        req = urllib.request.Request(self.base + f"/api/data/datasets/{did}", method="DELETE")
+        with urllib.request.urlopen(req, timeout=10) as r:
+            self.assertEqual(r.status, 200)
+        # clear all datasets
+        req = urllib.request.Request(self.base + "/api/data/datasets", method="DELETE")
+        with urllib.request.urlopen(req, timeout=10) as r:
+            self.assertEqual(r.status, 200)
+            self.assertIn("cleared", json.loads(r.read().decode("utf-8")))
+
+    def test_export_json_branch(self):
+        status, body = self._post("/api/data/paste",
+            json.dumps({"name": "d.csv", "content": "a,b\n1,2\n"}).encode(),
+            {"Content-Type": "application/json"})
+        did = body["dataset"]["id"]
+        with urllib.request.urlopen(self.base + f"/api/data/datasets/{did}/export?format=json", timeout=10) as r:
+            self.assertEqual(r.status, 200)
+            rows = json.loads(r.read().decode("utf-8"))
+            self.assertEqual(rows[0]["a"], "1")
+
+    def test_dataset_get_preview_404(self):
+        self._expect_error("GET", "/api/data/datasets/no-such-id", 404)
+
 
 class FlattenAndRowsTests(unittest.TestCase):
     def test_flatten_none_becomes_empty(self):

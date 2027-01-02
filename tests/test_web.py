@@ -462,6 +462,12 @@ class HttpTests(unittest.TestCase):
     def test_data_dataset_get_404(self):
         self._expect_error("GET", "/api/data/datasets/no-such-id", 404)
 
+    def test_delete_conversation_404_and_unknown_path(self):
+        # deleting a non-existent conversation -> 404
+        self._expect_error("DELETE", "/api/conversations/no-such-conv", 404)
+        # deleting an unknown path -> 404
+        self._expect_error("DELETE", "/api/no/such/route", 404)
+
 
 class EvolutionCommandTests(unittest.TestCase):
     def test_command_clamps_options_and_device(self):
@@ -1263,6 +1269,24 @@ class HandlerMethodTests(unittest.TestCase):
     def test_rate_limited_unknown_bucket_false(self):
         h = self._handler()
         self.assertFalse(h._rate_limited("no-such-bucket"))
+
+    def test_rate_limited_emits_429(self):
+        from unittest import mock
+        h = self._handler()
+        h.send_response = mock.Mock()
+        h.send_header = mock.Mock()
+        h.end_headers = mock.Mock()
+        # Force the "chat" bucket to deny the client.
+        fake_limiter = mock.Mock()
+        fake_limiter.allow.return_value = False
+        with mock.patch.object(server.WebHandler, "_limiters",
+                               return_value={"chat": fake_limiter}):
+            self.assertTrue(h._rate_limited("chat"))
+        h.send_response.assert_called_once_with(429)
+        # Retry-After and Vary headers were emitted
+        headers = [c.args[0] for c in h.send_header.call_args_list]
+        self.assertIn("Retry-After", headers)
+        self.assertIn("Vary", headers)
 
     def test_body_invalid_content_length(self):
         from unittest import mock
