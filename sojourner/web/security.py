@@ -140,6 +140,13 @@ def safe_url(url: str, *, allow_private: bool = False) -> bool:
             ip = ipaddress.ip_address(host)
         except ValueError:
             return True  # hostname: trusted, the operator configured it
+        # An IPv4-mapped IPv6 address (e.g. ``::ffff:169.254.169.254``) parses
+        # as an IPv6 object, so a naive ``ip in IPv4-network`` check is always
+        # False and the metadata/net guard below would be silently bypassed.
+        # Normalise it back to its IPv4 form first so the blocked ranges apply
+        # exactly as they do to the dotted-quad spelling.
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
         return not (ip in ipaddress.ip_network("169.254.0.0/16")
                     or ip in ipaddress.ip_network("0.0.0.0/8")
                     or ip in ipaddress.ip_network("255.255.255.255/32"))

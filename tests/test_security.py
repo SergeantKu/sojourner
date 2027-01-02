@@ -71,6 +71,21 @@ class SafeUrlTests(unittest.TestCase):
         self.assertFalse(security.safe_url("http://169.254.169.254/",
                                            allow_private=True))
 
+    def test_ipv4_mapped_metadata_rejected_even_with_allow_private(self):
+        # An IPv4-mapped IPv6 spelling of the metadata address
+        # (::ffff:169.254.169.254) parses as an IPv6 object, so a naive
+        # "ip in IPv4-network" check would silently let it through as an SSRF
+        # pivot. The guard must normalise it back to IPv4 and still refuse it.
+        self.assertFalse(security.safe_url("http://[::ffff:169.254.169.254]/",
+                                           allow_private=True))
+        self.assertFalse(security.safe_url("http://[::ffff:169.254.169.254]/"))
+        # the loopback / unspecified mapped forms are likewise refused
+        self.assertFalse(security.safe_url("http://[::ffff:0.0.0.0]/",
+                                           allow_private=True))
+        # a mapped *public* address is fine for a local backend
+        self.assertTrue(security.safe_url("http://[::ffff:8.8.8.8]/",
+                                          allow_private=True))
+
     def test_private_allowed_when_allow_private(self):
         # Local backend (127.0.0.1 / LAN) is legitimate for the user's own model.
         self.assertTrue(security.safe_url("http://127.0.0.1:8765/v1", allow_private=True))
