@@ -1,0 +1,11 @@
+@echo off
+REM ============================================================
+REM  Sojourner AI auto-start template (Windows)
+REM  Copy to the repo root as start-sojourner.bat and edit <REPO>
+REM  to your absolute repo path, then register with Task Scheduler.
+REM
+REM  Starts: local model (8765) + full web platform (8766)
+REM  Usage : python -m sojourner.cli serve --local-model <merged>
+REM ============================================================
+cd /d <REPO>
+python -m sojourner.cli serve --local-model checkpoints/sojourner-lora-merged --port 8765

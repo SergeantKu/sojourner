@@ -27,6 +27,8 @@ import urllib.parse
 import urllib.request
 import zlib
 
+from .security import is_public_host, safe_url
+
 USER_AGENT = ("Mozilla/5.0 (compatible; SojournerAI/0.1; "
               "+https://sojourner-ai.com)")
 BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -92,6 +94,11 @@ def _fetch(url: str, timeout: float = TIMEOUT) -> str:
         "Accept-Encoding": "gzip, deflate",
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
     }
+    # SSRF guard: refuse non-http(s) schemes and metadata hosts before any
+    # network I/O.  Search provider URLs are fixed (Bing/DDG/Wikipedia) but this
+    # keeps a future caller from accidentally fetching an internal endpoint.
+    if not safe_url(url, allow_private=True):
+        raise ValueError(f"refusing to fetch non-public URL: {url[:120]}")
     last_exc: Exception | None = None
     for attempt in range(MAX_RETRIES):
         try:
@@ -106,9 +113,13 @@ def _fetch(url: str, timeout: float = TIMEOUT) -> str:
 
 
 def _url(url: str) -> str:
-    """Only http(s) URLs are allowed into the chat context."""
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme in ("http", "https") and parsed.netloc:
+    """Only public http(s) URLs are allowed into the chat context.
+
+    This doubles as an SSRF guard: a hostile result or query must not smuggle
+    in a ``file://``, ``gopher://``, or an internal/metadata URL that the client
+    or a downstream fetch would later touch.  Only public hosts pass.
+    """
+    if safe_url(url):
         return url
     return ""
 

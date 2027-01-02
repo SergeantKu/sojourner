@@ -41,10 +41,25 @@ HTTPS 证书自动签发。本机 `launch` 双服务（8765 模型 API + 8766 �
 
 ### 2. 本机安装并登录 cloudflared
 
+**推荐：一键脚本**（Windows，双击即可，已内置登录→建隧道→绑 DNS→启动四步）：
+
+```
+deploy\setup_tunnel.bat
+```
+
+脚本会自动定位 `C:\Users\<你>\cloudflared\cloudflared.exe`；若尚未安装，先手动下载一次：
+
 ```bash
 # Windows: winget install --id Cloudflare.cloudflared
+#   或直接下载官方二进制：
+#   https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe
 # macOS:   brew install cloudflare/cloudflare/cloudflared
 # Linux:   见 https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/
+```
+
+**手动方式**（等价）：
+
+```bash
 cloudflared tunnel login                 # 浏览器授权，选择 sojourner-ai.com
 cloudflared tunnel create sojourner
 cloudflared tunnel route dns sojourner sojourner-ai.com
@@ -64,14 +79,38 @@ cloudflared tunnel route dns sojourner sojourner-ai.com
 `credentials-file` 路径（由 `tunnel create` 生成）：
 
 ```bash
-python -m sojourner.cli launch --port 8765      # 本机：8765 模型 + 8766 完整平台
-cloudflared tunnel run sojourner                # 另开一个终端
-# 开机自启：cloudflared service install && cloudflared service start
+python -m sojourner.cli serve --local-model checkpoints/sojourner-lora-merged --port 8765   # 本机：8765 模型 + 8766 完整平台（不起浏览器）
+cloudflared tunnel --config ~/.cloudflared/config.yml run                                     # 另开一个终端
 ```
 
 完成后 **https://sojourner-ai.com** 就是你这台电脑上的完整 Sojourner AI：
 聊天走本地 1.5B 模型、自进化面板、数据工作台、下载中心全部可用（本机回环绑定，
 按既有安全默认，自进化执行默认开启）。
+
+### 4. 开机自启（Windows 任务计划程序，已实测可用）
+
+> ⚠️ 不要用 `cloudflared service install`：它以 `LocalSystem` 运行，配置目录
+> 与用户目录不同，会读不到 `credentials-file`，导致公网返回 502/530。改用
+> 下面的「任务计划程序」方案，以当前用户身份开机启动，稳定可靠。
+
+本仓库已在真机配置好两个开机任务（PowerShell 命令等价）：
+
+```powershell
+# ① Sojourner 本机服务（模型 8765 + 平台 8766），先启动
+$act1 = New-ScheduledTaskAction -Execute "C:\...\sojourner\start-sojourner.bat" `
+        -WorkingDirectory "C:\...\sojourner"
+Register-ScheduledTask -TaskName "SojournerAI" -Action $act1 `
+  -Trigger (New-ScheduledTaskTrigger -AtStartup) `
+  -Settings (New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1))
+
+# ② 隧道，延迟 30s（等本机服务先起来）
+$act2 = New-ScheduledTaskAction -Execute "C:\...\cloudflared\cloudflared.exe" `
+        -Argument 'tunnel --config "C:\...\.cloudflared\config.yml" run'
+$trg2 = New-ScheduledTaskTrigger -AtStartup; $trg2.Delay = "PT30S"
+Register-ScheduledTask -TaskName "SojournerCloudflareTunnel" -Action $act2 -Trigger $trg2
+```
+
+两个任务的 `<路径>` 见 `start-sojourner.bat` 与 `~/.cloudflared/config.yml`。
 
 > 注意：反代必须保留原始 Host。cloudflared / Caddy 默认会保留；若自行改写 Host，
 > 服务端也支持 `X-Forwarded-Host`（仅当它看到回环 Host 时信任，防伪造，见
@@ -102,6 +141,33 @@ SOJOURNER_EVOLUTION=0 python -m sojourner.web.server   # 公网部署：训练�
 `deploy/Caddyfile` 已配置 `reverse_proxy 127.0.0.1:8766` 并保留 Host。若还要对外提供
 模型 API，用 Settings 中「自定义 API」指向你自己的 OpenAI 兼容端点，或另加一条
 `/v1/*` 反代到 8765（注意加 API Key 鉴权）。
+
+---
+
+## 网络安全加固（应对黑客 / AI 探测）
+
+面向公网的 Sojourner 已内置多层防护，代码集中在 `sojourner/web/security.py` 与
+`sojourner/web/server.py`，无需额外配置即生效：
+
+| 防护 | 作用 |
+| --- | --- |
+| **SSRF 防护** | 拒绝 `file://`、`gopher://` 等非 http 协议；拒绝 loopback / 私网 / 链路本地 / 云元数据地址（`169.254.169.254`、`metadata.google.internal`、阿里云 `100.100.100.200` 等），防止被利用去探测内网 |
+| **Host 头校验** | 仅接受 `127.0.0.1`/`localhost` 或 `SOJOURNER_DOMAIN`（`SOJOURNER_ALLOWED_HOSTS`），拒绝指向陌生域名的 Host，防 DNS 重绑定与 Host 注入 |
+| **令牌桶限流** | 按客户端 IP 分桶：聊天 2/s、搜索 1/s、上传 0.5/s、自进化 0.2/s、代码执行 0.5/s，超限返回 `429`，防资源耗尽型攻击 |
+| **同源校验** | 无任何 CORS 通配；浏览器跨域访问会话/任务/数据一律 403 |
+| **安全响应头** | 收紧 CSP（`object-src 'none'`、`frame-ancestors 'none'`）、`X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff`、`Permissions-Policy` |
+| **数据沙箱** | 上传数据仅存本机；`run_python` 走 AST 白名单 + 受限 builtins + 独立子进程 + 超时 + 内存上限（Win32 Job Object / RLIMIT_AS），公网默认禁用代码执行 |
+| **输入硬化** | JSON 常量注入防护（`NaN`/`Infinity` 拒绝）、请求体大小上限、单条消息长度上限、路径穿越拦截 |
+
+可选环境变量：
+
+```bash
+# 默认只接受 SOJOURNER_DOMAIN；要同时绑定多个域名时显式列出（逗号分隔）
+SOJOURNER_ALLOWED_HOSTS="sojourner-ai.com,www.sojourner-ai.com"
+```
+
+> 提示：Caddy / Cloudflare 层已另加 HSTS、`X-Frame-Options`、`Permissions-Policy`；
+> 真正的高价值公网部署仍建议放在容器 / 隔离环境，并给 `/v1/*` 加 API Key 鉴权。
 
 ---
 

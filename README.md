@@ -20,7 +20,8 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 
 | 项目状态 | |
 | --- | --- |
-| 离线单测 | 197 项，全部通过（无需 API / GPU） |
+| 在线站点 | **https://sojourner-ai.com**（Cloudflare Tunnel，已上线） |
+| 离线单测 | 227 项，全部通过（无需 API / GPU） |
 | 作者 | Shaojun Gu |
 | 许可证 | MIT（代码、SFT 数据、适配器权重） |
 | 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，84 步 / 16.8 分钟 |
@@ -36,6 +37,8 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 - **DeepSeek 原生工具协议**：`native_format.py` 统一训练渲染与本地推理解析，绕开原版聊天模板的缺陷。
 - **免费开源下载与跨设备本地部署**：网页端「⬇ 下载 / 部署」提供完整源码包、Windows/macOS/Linux/Android(Termux)/iOS 一键启动脚本、MIT 底座下载器与本地模型权重流式打包；手机/平板同一 Wi-Fi 访问或 PWA 安装即可无限使用。
 - **本地数据工作台**：上传 CSV / TSV / Excel(.xlsx) / JSON / JSONL / Python 代码或直接粘贴内容，做清洗流水线、描述统计、分组聚合、相关性、质量洞察与 SVG 图表，并可运行受限 Python 分析脚本；纯标准库解析 Excel，不依赖 openpyxl 或任何外部服务。
+- **面向公网的网络安全加固**：SSRF 防护（拒绝内网/元数据地址与 `file://`/`gopher://` 等非 http 协议）、Host 头校验（防 DNS 重绑定与 Host 注入）、基于 IP 的令牌桶限流（聊天/搜索/上传/自进化/代码执行分桶）、同源校验、收紧的 CSP 与 `X-Frame-Options: DENY`、JSON 常量注入防护、路径穿越拦截与数据沙箱内存上限——详见 `sojourner/web/security.py`。
+- **公网访问令牌**：可选 `SOJOURNER_ACCESS_TOKEN` 环境变量，设置后公网部署要求所有请求携带令牌（`Cookie: sojourner_token` 或 `X-Sojourner-Token` 头），未授权者只见访问验证门页、拿不到任何数据与算力；本机/回环部署不受影响。
 - **小而透明**：没有魔法依赖，README 里的每个命令都在本仓库实测过。
 
 ## 边界声明（请先读）
@@ -127,7 +130,7 @@ sojourner/
 ├── scripts/
 │   └── publish_github.py # 一键创建公开 GitHub 仓库并推送（需自己的 token）
 ├── evolution/           # 自进化状态、逐轮历史与产物（git 忽略）
-├── tests/                # 117 项离线单测（脚本化假模型，无需 API / GPU）
+├── tests/                # 227 项离线单测（脚本化假模型，无需 API / GPU）
 ├── MODEL_CARD.md         # Sojourner-1.5B 模型卡
 ├── CONTRIBUTING.md       # 贡献指南
 ├── pyproject.toml        # 可安装包定义（core 零依赖，train 为可选依赖组）

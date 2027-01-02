@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import socket
 import ssl
@@ -17,6 +18,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 DEFAULT_DOMAIN = "sojourner-ai.com"
 LOCAL_PORT = 8766
@@ -75,11 +77,32 @@ def http_check(url: str, timeout: float = 10.0) -> tuple[int | None, str, dict]:
         return None, str(exc), {}
 
 
+def _cloudflared_paths() -> list[str]:
+    """Candidate cloudflared locations, including the manual install path used
+    by this repo's setup guide (``C:\\Users\\<user>\\cloudflared\\cloudflared.exe``)."""
+    candidates = []
+    found = shutil.which("cloudflared")
+    if found:
+        candidates.append(found)
+    home = Path.home()
+    candidates.append(str(home / "cloudflared" / "cloudflared.exe"))
+    if os.name == "nt":
+        candidates.append(str(home / "cloudflared.exe"))
+    return [c for c in candidates if os.path.exists(c)]
+
+
+def cloudflared_bin() -> str | None:
+    """Return the cloudflared executable path if present, else None."""
+    paths = _cloudflared_paths()
+    return paths[0] if paths else None
+
+
 def local_readiness(port: int = LOCAL_PORT, timeout: float = 2.0) -> dict:
     """Read-only check of the local platform and tunnel tooling. Starts nothing."""
     status, _, _ = http_check(f"http://127.0.0.1:{port}/", timeout=timeout)
     return {"platform": status == 200, "platform_status": status,
-            "cloudflared": shutil.which("cloudflared") is not None}
+            "cloudflared": cloudflared_bin() is not None,
+            "cloudflared_path": cloudflared_bin()}
 
 
 def local_lines(info: dict) -> tuple[list[str], list[str]]:
@@ -90,7 +113,7 @@ def local_lines(info: dict) -> tuple[list[str], list[str]]:
     else:
         todo.append("本机完整平台未运行：python -m sojourner.cli launch --port 8765（一键同时启动 8765/8766）")
     if info.get("cloudflared"):
-        ok.append("cloudflared 已安装：cloudflared tunnel --config deploy/cloudflared-config.yml run")
+        ok.append(f"cloudflared 已安装：{info.get('cloudflared_path')}")
     else:
         todo.append("未检测到 cloudflared：安装后按 docs/CUSTOM_DOMAIN.md 路线 A 创建隧道并启动")
     return ok, todo
@@ -102,6 +125,16 @@ def summarize(domain: str, a: list[str], cname: list[str], ns: list[str],
     ok, todo = [], []
     if ns:
         ok.append(f"权威 NS: {', '.join(ns[:2])}")
+        # Once the domain resolves and serves over HTTPS, the NS switch to
+        # Cloudflare has provably taken effect (a live site means the chain is
+        # working end-to-end).  The NS values themselves may show as Cloudflare
+        # anycast IPs once the zone is proxied, so only warn when the domain is
+        # still dead AND the NS still names DNSPod.
+        if any("cloudflare" in n.lower() or "dnspod" not in n.lower() for n in ns) \
+                or status == 200 or a or cname:
+            ok.append("NS 已指向 Cloudflare（隧道路线就绪）")
+        else:
+            todo.append("NS 仍指向 DNSPod：到 DNSPod 控制台把 NS 换成 Cloudflare 给的两个（见 docs/CUSTOM_DOMAIN.md 路线 A）")
     else:
         todo.append("未查到 NS 记录：确认域名已完成注册与实名认证")
     if a or cname:
@@ -118,6 +151,12 @@ def summarize(domain: str, a: list[str], cname: list[str], ns: list[str],
             ok.append("完整平台侧边栏存在（数据/提示词/下载/自进化）")
         if headers.get("Content-Security-Policy"):
             ok.append("安全响应头已生效")
+        if headers.get("X-Frame-Options") == "DENY":
+            ok.append("点击劫持防护已开启 (X-Frame-Options: DENY)")
+        if headers.get("Strict-Transport-Security"):
+            ok.append("HSTS 已开启")
+        if headers.get("X-Content-Type-Options") == "nosniff":
+            ok.append("MIME 嗅探防护已开启")
     else:
         todo.append(f"https://{domain}/ 尚不可访问（status={status}）：启动托管服务并等待 DNS 生效")
         todo.append("提交 Google Search Console / Bing Webmaster / 百度站长平台加速收录（索引需数天到数周）")

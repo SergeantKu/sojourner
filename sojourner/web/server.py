@@ -13,6 +13,9 @@ Environment:
     SOJOURNER_API_KEY       default API key for custom backend
     SOJOURNER_MODEL         default model id
     SOJOURNER_EVOLUTION     enable self-evolution jobs on public hosts (1 | 0; default off there)
+    SOJOURNER_ACCESS_TOKEN  optional access token; when set on a public host, all
+                            requests must present it (Cookie ``sojourner_token`` or
+                            ``X-Sojourner-Token`` header). Unset => no auth.
 
 Endpoints:
     GET  /                       web app
@@ -65,6 +68,7 @@ from pathlib import Path
 
 from . import data_lab, downloads, web_search
 from .evolution_jobs import EvolutionManager
+from .security import RateLimiter, client_ip, is_public_host, safe_url
 
 HERE = Path(__file__).resolve().parent
 STATIC_DIR = HERE / "static"
@@ -77,6 +81,8 @@ DEFAULT_API_BASE = os.environ.get("SOJOURNER_API_BASE", "")
 DEFAULT_API_KEY = os.environ.get("SOJOURNER_API_KEY", "")
 DEFAULT_MODEL = os.environ.get("SOJOURNER_MODEL", "sojourner-1.5b")
 DEFAULT_BACKEND = os.environ.get("SOJOURNER_BACKEND", "auto")
+ACCESS_TOKEN = os.environ.get("SOJOURNER_ACCESS_TOKEN", "").strip()
+ACCESS_TOKEN_COOKIE = "sojourner_token"
 
 # Plain-chat prompt: keeps small chat models answering in prose instead of
 # jumping straight into agent tool calls (which would render as empty text).
@@ -441,6 +447,12 @@ def _normalize_base(url: str) -> str:
 
 def _upstream_call(base_url: str, api_key: str, payload: dict, timeout: float = 120.0):
     url = _normalize_base(base_url) + "/chat/completions"
+    # Defence in depth against SSRF: re-check the resolved target right before
+    # the request.  Private hosts are allowed because the upstream is the user's
+    # own configured backend (a local model or self-hosted gateway), but the
+    # metadata endpoints and non-http(s) schemes are still refused.
+    if not safe_url(url, allow_private=True):
+        raise ValueError(f"refusing to call invalid upstream: {url[:120]}")
     headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -492,8 +504,17 @@ def resolve_backend(payload: dict) -> tuple[str, str, str, str]:
     if requested == "custom":
         if not api_base.startswith(("http://", "https://")):
             raise ValueError("自定义模式需要填写有效的 http(s) API 地址")
+        # The custom API base is the user's own configuration (stored locally),
+        # so a loopback/private endpoint is legitimate (e.g. a local model or a
+        # self-hosted gateway).  We still reject non-http(s) schemes, metadata
+        # hosts and malformed hosts to block the SSRF-by-configuration case.
+        if not safe_url(api_base, allow_private=True):
+            raise ValueError("自定义 API 地址无效或指向了不允许访问的地址")
         return "custom", api_base, api_key, model
     if requested == "local":
+        # Local backend is deliberately loopback-only on the operator's machine.
+        if not safe_url(local_url, allow_private=True):
+            raise ValueError("本地模型地址无效")
         return "local", local_url, "", model
     if requested == "demo":
         return "demo", "", "", model
@@ -731,6 +752,24 @@ class WebHandler(BaseHTTPRequestHandler):
     public_host: bool = False
     data_store: data_lab.DatasetStore = data_lab.DatasetStore()
 
+    # Rate limiting (token buckets, keyed by client IP).  Chat and search hit
+    # CPU/upstream model; uploads and evolution consume memory and spawn jobs.
+    # These defaults are generous for a personal deployment but stop a public
+    # host from being hammered into exhaustion.
+    _rate_limits: dict[str, RateLimiter] | None = None
+
+    @classmethod
+    def _limiters(cls) -> dict[str, RateLimiter]:
+        if cls._rate_limits is None:
+            cls._rate_limits = {
+                "chat": RateLimiter(rate=2.0, capacity=10),      # 2 req/s burst 10
+                "search": RateLimiter(rate=1.0, capacity=6),
+                "upload": RateLimiter(rate=0.5, capacity=4),
+                "evolution": RateLimiter(rate=0.2, capacity=2),
+                "run": RateLimiter(rate=0.5, capacity=3),
+            }
+        return cls._rate_limits
+
     def log_message(self, fmt: str, *args) -> None:
         print(f"[web] {self.address_string()} - {fmt % args}", flush=True)
 
@@ -739,12 +778,120 @@ class WebHandler(BaseHTTPRequestHandler):
             "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff",
             "Referrer-Policy": "no-referrer",
-            "X-Frame-Options": "SAMEORIGIN",
+            "X-Frame-Options": "DENY",
+            "X-XSS-Protection": "0",
+            "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()",
             "Content-Security-Policy":
                 "default-src 'self'; script-src 'self' 'unsafe-inline'; "
                 "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-                "connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
+                "connect-src 'self'; object-src 'none'; base-uri 'none'; "
+                "form-action 'self'; frame-ancestors 'none'",
         }
+
+    def _host_ok(self) -> bool:
+        """Reject requests whose Host header is not an allowed value.
+
+        This defeats DNS-rebinding and Host-header poisoning: an attacker who
+        points a hostile domain at the server's IP gets a 400 instead of the
+        app.  Loopback and any host matching ``SOJOURNER_DOMAIN`` (or the
+        ``SOJOURNER_ALLOWED_HOSTS`` list) are accepted.  When no domain is
+        configured the check is permissive so local/LAN deployments keep
+        working; forged ``X-Forwarded-Host`` is handled separately by
+        ``_same_origin``.
+        """
+        host = (self.headers.get("Host") or "").split(":")[0].strip().strip("[]").lower()
+        if not host:
+            return True  # HTTP/1.0 without Host: let the normal path handle it
+        if host in ("127.0.0.1", "localhost", "::1"):
+            return True
+        allowed = {d.strip().lower() for d in
+                   (DOMAIN, os.environ.get("SOJOURNER_ALLOWED_HOSTS", ""))
+                   if d and d.strip()}
+        if not allowed:
+            return True  # no explicit domain configured -> permissive
+        return host in allowed
+
+    def _auth_required(self) -> bool:
+        """True when this request must present an access token.
+
+        Auth only activates when (a) an access token is configured AND (b) the
+        server is bound for public access. A personal loopback/LAN deployment
+        (no token, or private bind) is left untouched so it stays zero-config.
+        """
+        return bool(ACCESS_TOKEN) and self.public_host
+
+    def _extract_token(self) -> str:
+        """Read the token from the ``X-Sojourner-Token`` header or the cookie."""
+        header = (self.headers.get("X-Sojourner-Token") or "").strip()
+        if header:
+            return header
+        cookie = self.headers.get("Cookie") or ""
+        for part in cookie.split(";"):
+            key, _, value = part.strip().partition("=")
+            if key == ACCESS_TOKEN_COOKIE:
+                return value.strip()
+        return ""
+
+    def _token_ok(self) -> bool:
+        if not self._auth_required():
+            return True
+        return self._extract_token() == ACCESS_TOKEN
+
+    def _gate(self) -> None:
+        """Serve the access-token gate page (HTML form that sets the cookie)."""
+        token = urllib.parse.quote(ACCESS_TOKEN, safe="")
+        html = (
+            "<!doctype html><html lang=\"zh\"><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+            "<title>Sojourner AI · 访问验证</title>"
+            "<style>"
+            "body{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;"
+            "background:#f8fafc;display:flex;align-items:center;justify-content:center;"
+            "min-height:100vh;margin:0}"
+            ".card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;"
+            "padding:36px;width:340px;box-shadow:0 10px 30px rgba(0,0,0,.06)}"
+            "h1{font-size:20px;margin:0 0 6px;color:#0f172a}"
+            "p{color:#64748b;font-size:14px;margin:0 0 20px;line-height:1.6}"
+            "input{width:100%;box-sizing:border-box;padding:11px 14px;font-size:15px;"
+            "border:1px solid #cbd5e1;border-radius:8px;margin-bottom:14px}"
+            "input:focus{outline:none;border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.15)}"
+            "button{width:100%;padding:11px;font-size:15px;font-weight:600;color:#fff;"
+            "background:#2563eb;border:none;border-radius:8px;cursor:pointer}"
+            "button:hover{background:#1d4ed8}"
+            ".err{color:#dc2626;font-size:13px;margin-top:12px;display:none}"
+            "</style></head><body><div class=\"card\">"
+            "<h1>访问验证</h1>"
+            "<p>这是 Sojourner AI 的私有实例。请输入访问令牌以继续使用。</p>"
+            "<form id=\"f\"><input id=\"t\" type=\"password\" autocomplete=\"off\" "
+            "placeholder=\"访问令牌\" autofocus>"
+            "<button type=\"submit\">进入</button>"
+            "<div class=\"err\" id=\"e\">令牌错误，请重试</div></form>"
+            "<script>document.getElementById('f').onsubmit=function(ev){"
+            "ev.preventDefault();var v=document.getElementById('t').value;"
+            "if(!v)return;"
+            "document.cookie='__COOKIE__='+encodeURIComponent(v)+';path=/;max-age=31536000';"
+            "location.reload();}</script>"
+            "</div></body></html>"
+        ).replace("__COOKIE__", ACCESS_TOKEN_COOKIE)
+        self._send_bytes(200, html.encode("utf-8"), "text/html; charset=utf-8")
+
+    def _rate_limited(self, bucket: str) -> bool:
+        """Return True (and emit a 429) when the client has exceeded the limit."""
+        limiter = self._limiters().get(bucket)
+        if limiter is None:
+            return False
+        key = client_ip(self)
+        if not limiter.allow(key):
+            self.send_response(429)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", "0")
+            self.send_header("Retry-After", "3")
+            self.send_header("Vary", "Origin")
+            for k, v in self._security_headers().items():
+                self.send_header(k, v)
+            self.end_headers()
+            return True
+        return False
 
     def _same_origin(self) -> bool:
         """Reject browser cross-origin access to local conversations and job control.
@@ -814,6 +961,9 @@ class WebHandler(BaseHTTPRequestHandler):
         return urllib.parse.urlparse(self.path).path.rstrip("/")
 
     def do_OPTIONS(self) -> None:
+        if not self._host_ok():
+            self._err(400, "invalid Host header")
+            return
         if not self._same_origin():
             self._err(403, "cross-origin request forbidden")
             return
@@ -832,10 +982,24 @@ class WebHandler(BaseHTTPRequestHandler):
             self._head_only = False
 
     def do_GET(self) -> None:
+        if not self._host_ok():
+            self._err(400, "invalid Host header")
+            return
         if not self._same_origin():
             self._err(403, "cross-origin request forbidden")
             return
         path = self._path()
+        # Health probes and static assets stay public so uptime checks and
+        # crawlers keep working even behind an access token; the app itself
+        # (the "/" page and every /api/* route) is gated below.
+        public = path == "/api/health" or path.startswith("/static/") \
+            or path in ("/favicon.ico", "/favicon.svg", "/logo.svg", "/manifest.webmanifest")
+        if not public and not self._token_ok():
+            if path.startswith("/api/"):
+                self._err(401, "访问需要有效的访问令牌（access token）")
+            else:
+                self._gate()
+            return
         if path in ("", "/index.html"):
             self._static("index.html")
         elif path == "/api/health":
@@ -843,6 +1007,8 @@ class WebHandler(BaseHTTPRequestHandler):
                              "local_available": _local_available(DEFAULT_LOCAL_URL, timeout=0.6),
                              "local_url": DEFAULT_LOCAL_URL})
         elif path == "/api/search":
+            if self._rate_limited("search"):
+                return
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("q", [""])[0]
             self._json(200, web_search.search(query))
         elif path == "/api/config":
@@ -1148,11 +1314,20 @@ class WebHandler(BaseHTTPRequestHandler):
             self._err(400, str(exc))
 
     def do_POST(self) -> None:
+        if not self._host_ok():
+            self._err(400, "invalid Host header")
+            return
         if not self._same_origin():
             self._err(403, "cross-origin request forbidden")
             return
+        if not self._token_ok():
+            self._drain_body()
+            self._err(401, "访问需要有效的访问令牌（access token）")
+            return
         path = self._path()
         if path == "/api/data/upload":
+            if self._rate_limited("upload"):
+                return
             self._data_upload()
             return
         try:
@@ -1161,6 +1336,8 @@ class WebHandler(BaseHTTPRequestHandler):
             self._err(400, str(exc))
             return
         if path == "/api/search":
+            if self._rate_limited("search"):
+                return
             self._json(200, web_search.search(str(payload.get("q") or ""),
                                               limit=int(payload.get("limit") or 5)))
         elif path == "/api/conversations":
@@ -1169,6 +1346,8 @@ class WebHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._err(400, str(exc))
         elif path == "/api/evolution":
+            if self._rate_limited("evolution"):
+                return
             try:
                 job = self.evolution.start(payload)
                 self._json(202, {"job": job})
@@ -1179,6 +1358,8 @@ class WebHandler(BaseHTTPRequestHandler):
             except RuntimeError as exc:
                 self._err(409, str(exc))
         elif path == "/api/evolution/sft-import":
+            if self._rate_limited("evolution"):
+                return
             try:
                 self._json(200, self.evolution.import_sft(payload.get("records")))
             except ValueError as exc:
@@ -1192,6 +1373,8 @@ class WebHandler(BaseHTTPRequestHandler):
             except KeyError:
                 self._err(404, "job not found")
         elif path == "/api/chat":
+            if self._rate_limited("chat"):
+                return
             messages = payload.get("messages")
             if not isinstance(messages, list) or not messages:
                 self._err(400, "messages must be a non-empty list")
@@ -1209,6 +1392,8 @@ class WebHandler(BaseHTTPRequestHandler):
             except data_lab.DataError as exc:
                 self._err(400, str(exc))
         elif path == "/api/data/run":
+            if self._rate_limited("run"):
+                return
             try:
                 did = str(payload.get("dataset_id") or "")
                 rec = self.data_store.get(did) if did else None
@@ -1230,8 +1415,15 @@ class WebHandler(BaseHTTPRequestHandler):
             self._err(404, f"unknown path: {path}")
 
     def do_DELETE(self) -> None:
+        if not self._host_ok():
+            self._err(400, "invalid Host header")
+            return
         if not self._same_origin():
             self._err(403, "cross-origin request forbidden")
+            return
+        if not self._token_ok():
+            self._drain_body()
+            self._err(401, "访问需要有效的访问令牌（access token）")
             return
         path = self._path()
         if path == "/api/conversations":
