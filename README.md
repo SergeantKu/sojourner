@@ -21,7 +21,7 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 | 项目状态 | |
 | --- | --- |
 | 在线站点 | **https://sojourner-ai.com**（Cloudflare Tunnel，已上线） |
-| 离线单测 | 257 项，全部通过（无需 API / GPU） |
+| 离线单测 | 261 项，全部通过（无需 API / GPU） |
 | 作者 | Shaojun Gu |
 | 许可证 | MIT（代码、SFT 数据、适配器权重） |
 | 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，84 步 / 16.8 分钟 |
@@ -133,7 +133,7 @@ sojourner/
 ├── scripts/
 │   └── publish_github.py # 一键创建公开 GitHub 仓库并推送（需自己的 token）
 ├── evolution/           # 自进化状态、逐轮历史与产物（git 忽略）
-├── tests/                # 257 项离线单测（脚本化假模型，无需 API / GPU）
+├── tests/                # 261 项离线单测（脚本化假模型，无需 API / GPU）
 ├── MODEL_CARD.md         # Sojourner-1.5B 模型卡
 ├── CONTRIBUTING.md       # 贡献指南
 ├── pyproject.toml        # 可安装包定义（core 零依赖，train 为可选依赖组）
@@ -468,6 +468,10 @@ stats("data/task_pool.jsonl")   # 难度分布 + 各任务族计数
 `train/self_play.py` 加 `--grow-pool data/task_pool.jsonl` 即可在合成自博弈任务的同时把任务沉淀进池
 （去重累积），任务池记录形如 `{"id","task","checks","builder","difficulty"}`，与
 `train/self_play.py`、`train/eval_agent.py` 直接兼容。
+
+评测也复用同一任务池（`train/eval_agent.py --pool data/task_pool.jsonl`），评测报告会额外输出
+`by_difficulty` / `by_builder` 分档通过率，让「难度课程」的效果可量化观测；进化闭环里用
+`--eval-pool data/task_pool.jsonl` 即可让每轮的晋升评测也打在稳定任务池上，与自博弈、SFT 三方对齐。
 
 ## 训练 Sojourner（LoRA / QLoRA）
 

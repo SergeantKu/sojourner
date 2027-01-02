@@ -719,6 +719,7 @@ class EvolutionConfig:
     grad_accum: int = 2
     eval_limit: int = 4
     eval_max_steps: int = 8
+    eval_pool: str | None = None  # evaluate against a persistent task pool instead of seed_tasks
     samples: int = 1
     device: str = "cuda"
     self_play: bool = False
@@ -797,6 +798,8 @@ def _evaluate_candidate(config: EvolutionConfig, cycle_dir: Path, model: Path) -
            "--limit", str(config.eval_limit), "--max-steps", str(config.eval_max_steps),
            "--samples", str(config.samples), "--device", config.device,
            "--workdir", str(workdir)]
+    if config.eval_pool:
+        cmd += ["--pool", str(config.path(config.eval_pool))]
     _run(config, cmd, cycle_dir / "eval.log")
     reports = sorted(workdir.glob("*/report.json"))
     if not reports:

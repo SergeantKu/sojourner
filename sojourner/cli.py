@@ -152,7 +152,8 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
         state_dir=args.state_dir, best_model=args.best_model,
         epochs=args.epochs, max_steps=args.max_steps, lr=args.lr, max_len=args.max_len,
         grad_accum=args.grad_accum, eval_limit=args.eval_limit,
-        eval_max_steps=args.eval_max_steps, samples=args.samples, device=args.device,
+        eval_max_steps=args.eval_max_steps, eval_pool=args.eval_pool,
+        samples=args.samples, device=args.device,
         self_play=args.self_play, self_play_attempts=args.self_play_attempts,
         self_play_synthesize=not args.self_play_fixed, self_play_count=args.self_play_count,
         eval_baseline=args.eval_baseline, min_delta=args.min_delta, quiet=args.quiet,
@@ -252,6 +253,8 @@ def build_parser() -> argparse.ArgumentParser:
     evolve.add_argument("--grad-accum", type=int, default=2)
     evolve.add_argument("--eval-limit", type=int, default=4)
     evolve.add_argument("--eval-max-steps", type=int, default=8)
+    evolve.add_argument("--eval-pool", default=None,
+                        help="evaluate against a persistent task pool instead of seed_tasks")
     evolve.add_argument("--samples", type=int, default=1)
     evolve.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
     evolve.add_argument("--self-play", action="store_true",

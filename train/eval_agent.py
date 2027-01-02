@@ -26,9 +26,53 @@ from sojourner.llm import OpenAICompatLLM
 from sojourner.permissions import Policy
 
 
+def load_tasks(args) -> list[dict]:
+    """Return the ``{id, task, checks, ...}`` records to evaluate.
+
+    ``--pool`` reuses the persistent task pool (``sojourner.task_pool.read_pool``)
+    so evaluation, self-play and SFT all score the same stable task distribution;
+    otherwise the records are read from ``--tasks`` verbatim. Both shapes already
+    agree on the ``id/task/checks`` keys the agent consumes.
+    """
+    if getattr(args, "pool", None):
+        from sojourner.task_pool import read_pool
+        tasks = read_pool(args.pool)
+    else:
+        path = Path(args.tasks)
+        tasks = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
+                 if line.strip()]
+    if getattr(args, "limit", 0) > 0:
+        tasks = tasks[: args.limit]
+    return tasks
+
+
+def summarize_results(tasks: list[dict], results: list[dict]) -> dict:
+    """Aggregate per-task results into difficulty / builder breakdowns.
+
+    ``results`` is the list of per-task dicts built by ``main`` (each has an
+    ``ok`` flag). Tasks lacking a ``difficulty`` or ``builder`` field are folded
+    into an ``unknown`` bucket so the summary is always well-defined.
+    """
+    by_difficulty: dict[str, dict] = {}
+    by_builder: dict[str, dict] = {}
+    for task, result in zip(tasks, results):
+        d = task.get("difficulty") or "unknown"
+        b = task.get("builder") or "unknown"
+        for bucket, key in ((by_difficulty, d), (by_builder, b)):
+            cell = bucket.setdefault(key, {"total": 0, "passed": 0})
+            cell["total"] += 1
+            cell["passed"] += int(result.get("ok", False))
+    for bucket in (by_difficulty, by_builder):
+        for cell in bucket.values():
+            cell["pass_rate"] = round(cell["passed"] / cell["total"], 4) if cell["total"] else 0.0
+    return {"by_difficulty": by_difficulty, "by_builder": by_builder}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run seed tasks through the Sojourner agent")
     parser.add_argument("--tasks", default=str(ROOT / "data" / "seed_tasks.jsonl"))
+    parser.add_argument("--pool", default=None,
+                        help="read tasks from a persistent task pool JSONL instead of --tasks")
     parser.add_argument("--base-url", default="http://localhost:8000/v1")
     parser.add_argument("--model", default="sojourner-merged")
     parser.add_argument("--api-key", default="local")
@@ -46,9 +90,7 @@ def main() -> int:
     parser.add_argument("--max-steps", type=int, default=12)
     args = parser.parse_args()
 
-    tasks = [json.loads(line) for line in Path(args.tasks).read_text(encoding="utf-8").splitlines() if line.strip()]
-    if args.limit > 0:
-        tasks = tasks[:args.limit]
+    tasks = load_tasks(args)
 
     stamp = time.strftime("%Y%m%d-%H%M%S")
     run_root = Path(args.workdir) / stamp
@@ -84,10 +126,15 @@ def main() -> int:
               f"checks={checks_ok}/{len(checks)}) {final[:100]}")
 
     report = run_root / "report.json"
+    breakdown = summarize_results(tasks, summary)
     report.write_text(json.dumps({"model": model_name, "passed": passed, "completed": completed_count,
-                                  "total": len(tasks), "results": summary}, ensure_ascii=False, indent=2),
+                                  "total": len(tasks), "results": summary,
+                                  **breakdown}, ensure_ascii=False, indent=2),
                       encoding="utf-8")
     print(f"\npassed {passed}/{len(tasks)}  completed {completed_count}/{len(tasks)}  report: {report}")
+    if breakdown["by_difficulty"]:
+        print("by difficulty:", {k: f"{v['passed']}/{v['total']}" for k, v in
+                                 sorted(breakdown["by_difficulty"].items())})
     return 0 if passed == len(tasks) else 1
 
 
