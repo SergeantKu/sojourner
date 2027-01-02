@@ -240,6 +240,12 @@ class SandboxTests(unittest.TestCase):
         if os.name != "nt":
             self.assertIsNone(data_lab._windows_job_runner(512))
 
+    def test_windows_job_runner_disabled_when_memory_mib_not_positive(self):
+        # A non-positive memory limit disables the Job Object wrapper entirely,
+        # regardless of platform (guard `memory_mib <= 0`).
+        self.assertIsNone(data_lab._windows_job_runner(0))
+        self.assertIsNone(data_lab._windows_job_runner(-1))
+
     def test_public_host_policy(self):
         old = os.environ.pop("SOJOURNER_DATA_CODE", None)
         try:
@@ -829,6 +835,37 @@ class RunPythonBranchTests(unittest.TestCase):
         with self.assertRaises(data_lab.DataError):
             data_lab.run_python("import os", ["a"], [{"a": "1"}])
 
+    def test_marker_json_parse_failure_reports_serialization_error(self):
+        from unittest import mock
+        token = "deadbeef" * 4
+        fixed = type("U", (), {"hex": token})()
+        stdout = f"@@{token}@@{{not valid json"
+        proc = mock.Mock(returncode=0, stdout=stdout, stderr="")
+        with mock.patch.object(data_lab.uuid, "uuid4", return_value=fixed), \
+             mock.patch.object(data_lab, "_windows_job_runner", return_value=None), \
+             mock.patch.object(data_lab.subprocess, "run", return_value=proc):
+            out = data_lab.run_python("result = 1", ["a"], [{"a": "1"}])
+        self.assertEqual(out["error"], "结果序列化失败")
+
+    def test_signal_kill_reported_as_memory_limit(self):
+        from unittest import mock
+        # A process killed by a signal has a negative returncode; that maps to a
+        # distinct memory-ceiling error rather than a generic crash message.
+        proc = mock.Mock(returncode=-9, stdout="", stderr="")
+        with mock.patch.object(data_lab, "_windows_job_runner", return_value=None), \
+             mock.patch.object(data_lab.subprocess, "run", return_value=proc):
+            out = data_lab.run_python("result = 1", ["a"], [{"a": "1"}])
+        self.assertIn("内存上限", out["error"])
+        self.assertIn("signal 9", out["error"])
+
+    def test_nonzero_exit_surfaces_stderr(self):
+        from unittest import mock
+        proc = mock.Mock(returncode=2, stdout="", stderr="traceback: boom")
+        with mock.patch.object(data_lab, "_windows_job_runner", return_value=None), \
+             mock.patch.object(data_lab.subprocess, "run", return_value=proc):
+            out = data_lab.run_python("result = 1", ["a"], [{"a": "1"}])
+        self.assertIn("boom", out["error"])
+
 
 class DatasetStoreBranchTests(unittest.TestCase):
     def setUp(self):
@@ -908,6 +945,23 @@ class CapabilitiesTests(unittest.TestCase):
         caps2 = data_lab.capabilities(public_host=False)
         self.assertTrue(caps2["code_execution"])
 
+    def test_capabilities_without_pandas(self):
+        # When pandas cannot be imported, the capability reports has_pandas
+        # False and pandas_version None instead of raising.
+        import builtins
+        from unittest import mock
+        real_import = builtins.__import__
+
+        def fake_import(name, *args, **kwargs):
+            if name == "pandas":
+                raise ImportError("no pandas")
+            return real_import(name, *args, **kwargs)
+
+        with mock.patch("builtins.__import__", side_effect=fake_import):
+            caps = data_lab.capabilities(public_host=False)
+        self.assertFalse(caps["pandas"])
+        self.assertIsNone(caps["pandas_version"])
+
 
 class ParseEdgeRound2Tests(unittest.TestCase):
     """Second pass: xlsx structural edges, malformed inputs, outline branches."""
@@ -970,6 +1024,44 @@ class ParseEdgeRound2Tests(unittest.TestCase):
         table = data_lab._parse_sheet_xml(xml.encode(), [], ns)
         self.assertEqual(table["columns"], [])
         self.assertEqual(table["rows"], [])
+
+    def test_sheet_xml_truncated_at_max_rows(self):
+        # MAX_ROWS raw rows parse; one extra row flips the truncated flag and is
+        # dropped. The first row is the header, so rows has MAX_ROWS - 1 entries.
+        ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+        rows_xml = "".join(f'<row r="{i}"><c r="A{i}" t="inlineStr"><is><t>v{i}</t></is></c></row>'
+                           for i in range(1, data_lab.MAX_ROWS + 2))
+        xml = ('<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+               f'<sheetData>{rows_xml}</sheetData></worksheet>')
+        table = data_lab._parse_sheet_xml(xml.encode(), [], ns)
+        self.assertTrue(table["truncated"])
+        self.assertEqual(len(table["rows"]), data_lab.MAX_ROWS - 1)
+
+    def test_sheet_xml_skips_columns_beyond_max_cols(self):
+        # A cell reference whose column index is >= MAX_COLS (100) is ignored.
+        ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+        # CW1 -> index 100, CZ1 -> index 103; only the first header cell survives.
+        xml = ('<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+               '<sheetData><row r="1">'
+               '<c r="A1" t="inlineStr"><is><t>keep</t></is></c>'
+               '<c r="CW1" t="inlineStr"><is><t>drop1</t></is></c>'
+               '<c r="CZ1" t="inlineStr"><is><t>drop2</t></is></c>'
+               '</row></sheetData></worksheet>')
+        table = data_lab._parse_sheet_xml(xml.encode(), [], ns)
+        self.assertEqual(table["columns"], ["keep"])
+
+    def test_sheet_xml_empty_value_element(self):
+        # An empty <v/> (no text) or a cell with no <v> child both parse to "",
+        # which _clean_headers then fills with generated column names.
+        ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+        xml = ('<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+               '<sheetData><row r="1">'
+               '<c r="A1" t="inlineStr"><is><t>h</t></is></c>'
+               '<c r="B1"><v></v></c>'
+               '<c r="C1"></c>'
+               '</row></sheetData></worksheet>')
+        table = data_lab._parse_sheet_xml(xml.encode(), [], ns)
+        self.assertEqual(table["columns"], ["h", "列2", "列3"])
 
     def test_python_outline_classes_and_imports(self):
         code = "import os, sys\nfrom math import sqrt\nclass Foo:\n    pass\nasync def bar():\n    pass\n"
