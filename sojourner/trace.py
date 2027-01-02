@@ -40,10 +40,21 @@ def export_sft(trace_path: str | Path, out_path: str | Path) -> int:
     count = 0
     with out.open("w", encoding="utf-8") as sink:
         for trace in traces:
-            for line in trace.read_text(encoding="utf-8").splitlines():
+            try:
+                text = trace.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            for line in text.splitlines():
                 if not line.strip():
                     continue
-                event = json.loads(line)
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    # A trace is appended live; a crashed writer or a truncated
+                    # tail can leave a malformed JSON line.  Skip it and keep
+                    # exporting the remaining valid records instead of aborting
+                    # the whole export over one bad line.
+                    continue
                 if event.get("type") == "transcript" and event.get("success"):
                     messages = event.get("messages") or []
                     if len(messages) >= 3:

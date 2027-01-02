@@ -80,6 +80,28 @@ class AgentTests(unittest.TestCase):
         record = json.loads(out.read_text(encoding="utf-8").splitlines()[0])
         self.assertEqual(record["messages"][1]["role"], "user")
 
+    def test_export_sft_skips_malformed_lines(self):
+        # A trace file is appended live; a crashed writer can leave a truncated
+        # JSON line.  export_sft must skip it and still export the valid records
+        # on either side, instead of aborting the whole export.
+        trace = self.traces / "run.jsonl"
+        trace.parent.mkdir(parents=True, exist_ok=True)
+        good = lambda a: json.dumps({"type": "transcript", "success": True,
+                                     "messages": [{"role": "system", "content": "s"},
+                                                  {"role": "user", "content": "u"},
+                                                  {"role": "assistant", "content": a}]})
+        trace.write_text(
+            good("a") + "\n"
+            + '{"type": "transcript", "success": true, "messages": [{"role": "trunc\n'
+            + good("b") + "\n",
+            encoding="utf-8")
+        out = self.root / "sft.jsonl"
+        self.assertEqual(export_sft(trace, out), 2)
+        records = out.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(records), 2)
+        self.assertEqual(json.loads(records[0])["messages"][-1]["content"], "a")
+        self.assertEqual(json.loads(records[1])["messages"][-1]["content"], "b")
+
     def test_write_outside_workspace_is_denied(self):
         llm = ScriptedLLM([
             LLMResponse(tool_calls=[call("write_file", path="../evil.txt", content="x")]),
