@@ -34,6 +34,28 @@ def pick_best(responses: list[LLMResponse]) -> LLMResponse:
     return max(responses, key=score_response)
 
 
+def split_prompt_target(messages: list[dict]) -> tuple[str, str]:
+    """Split a rendered transcript into ``(prompt, target)`` for log-prob scoring.
+
+    The *last* assistant segment is the target to score; every earlier segment —
+    including earlier assistant turns — belongs in the prompt, and must keep its
+    original transcript order (an assistant turn precedes the tool result that
+    answers it). Returns ``("", "")`` when there is no assistant segment.
+    """
+    from .native_format import render_segments
+
+    segments = render_segments(messages)
+    last_trainable = max(
+        (i for i, (_, trainable) in enumerate(segments) if trainable),
+        default=-1,
+    )
+    if last_trainable < 0:
+        return "", ""
+    target_text = segments[last_trainable][0]
+    prompt_text = "".join(text for text, _ in segments[:last_trainable])
+    return prompt_text, target_text
+
+
 class LocalHFLLM(ChatModel):
     def __init__(self, model_path: str, max_new_tokens: int = 512, dtype: str | None = None,
                  samples: int = 1, temperature: float = 0.7, seed: int | None = 42,
@@ -149,23 +171,7 @@ class LocalHFLLM(ChatModel):
         if not messages or messages[-1].get("role") != "assistant":
             raise ValueError("score_sequence requires the final message to be an assistant turn")
 
-        from .native_format import render_segments
-
-        segments = render_segments(messages)
-        # Prompt = everything except the final trainable (assistant) segment.
-        target_text = ""
-        prompt_text = ""
-        saw_assistant = False
-        for text, trainable in segments:
-            if not trainable:
-                prompt_text += text
-            else:
-                # Only the *last* assistant segment is the target; earlier ones
-                # are part of the conditioning context.
-                if saw_assistant:
-                    prompt_text += target_text
-                saw_assistant = True
-                target_text = text
+        prompt_text, target_text = split_prompt_target(messages)
 
         prompt_ids = self.tokenizer(prompt_text, add_special_tokens=False)["input_ids"]
         target_ids = self.tokenizer(target_text, add_special_tokens=False)["input_ids"]

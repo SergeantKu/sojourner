@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from sojourner.llm import LLMResponse, ToolCall  # noqa: E402
-from sojourner.local_hf import LocalHFLLM, pick_best, score_response  # noqa: E402
+from sojourner.local_hf import LocalHFLLM, pick_best, score_response, split_prompt_target  # noqa: E402
 
 
 class InferenceLockTests(unittest.TestCase):
@@ -94,6 +94,66 @@ class CandidateSelectionTests(unittest.TestCase):
     def test_empty_candidates(self):
         self.assertEqual(pick_best([]), LLMResponse())
         self.assertEqual(pick_best([LLMResponse(), LLMResponse()]), LLMResponse())
+
+
+class SplitPromptTargetTests(unittest.TestCase):
+    """split_prompt_target must preserve transcript order for GRPO log-probs.
+
+    A multi-turn run interleaves assistant tool-calls with the tool results that
+    answer them. The prompt must keep that order — each assistant turn *precedes*
+    its tool result — otherwise log pi(a|s) is scored against a shuffled context.
+    """
+
+    def _run(self, name, args):
+        return {"id": "c", "function": {"name": name, "arguments": json_dumps(args)}}
+
+    def test_single_turn_isolates_final_answer(self):
+        msgs = [
+            {"role": "user", "content": "task"},
+            {"role": "assistant", "content": "final answer"},
+        ]
+        prompt, target = split_prompt_target(msgs)
+        self.assertIn("task", prompt)
+        self.assertIn("final answer", target)
+        self.assertNotIn("final answer", prompt)
+
+    def test_multi_turn_preserves_call_before_result_order(self):
+        msgs = [
+            {"role": "user", "content": "task"},
+            {"role": "assistant", "content": "", "tool_calls": [self._run("run", {"cmd": "ls"})]},
+            {"role": "tool", "content": "result-A"},
+            {"role": "assistant", "content": "", "tool_calls": [self._run("run", {"cmd": "cat"})]},
+            {"role": "tool", "content": "result-B"},
+            {"role": "assistant", "content": "final answer"},
+        ]
+        prompt, target = split_prompt_target(msgs)
+        # The final answer is the target, not part of the prompt.
+        self.assertEqual(target.count("final answer"), 1)
+        self.assertNotIn("final answer", prompt)
+        # Both assistant tool-calls appear in the prompt, each before its result.
+        self.assertLess(prompt.index('"cmd": "ls"'), prompt.index("result-A"))
+        self.assertLess(prompt.index("result-A"), prompt.index('"cmd": "cat"'))
+        self.assertLess(prompt.index('"cmd": "cat"'), prompt.index("result-B"))
+
+    def test_no_assistant_segment_returns_empty(self):
+        self.assertEqual(split_prompt_target([{"role": "user", "content": "hi"}]),
+                         ("", ""))
+
+    def test_concatenation_equals_full_transcript(self):
+        from sojourner.native_format import render_transcript
+        msgs = [
+            {"role": "user", "content": "task"},
+            {"role": "assistant", "content": "", "tool_calls": [self._run("run", {"cmd": "ls"})]},
+            {"role": "tool", "content": "result-A"},
+            {"role": "assistant", "content": "final answer"},
+        ]
+        prompt, target = split_prompt_target(msgs)
+        self.assertEqual(prompt + target, render_transcript(msgs))
+
+
+def json_dumps(obj):
+    import json
+    return json.dumps(obj, ensure_ascii=False)
 
 
 if __name__ == "__main__":
