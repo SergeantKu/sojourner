@@ -40,7 +40,7 @@ if str(ROOT) not in sys.path:
 
 from sojourner.agent import Agent  # noqa: E402
 from sojourner.checks import all_pass, run_checks  # noqa: E402
-from sojourner.grpo import grpo_advantage, grpo_loss_torch  # noqa: E402
+from sojourner.grpo import grpo_advantage, grpo_loss, grpo_loss_torch  # noqa: E402
 from sojourner.local_hf import LocalHFLLM  # noqa: E402
 from sojourner.permissions import Policy  # noqa: E402
 from sojourner.task_pool import grow, read_pool  # noqa: E402
@@ -129,37 +129,56 @@ def grpo_update(groups: list[list[dict]], optimizer, clip_eps: float,
 
     ``ref_logprobs`` mirrors ``groups`` (per group, a parallel list of reference
     log-probs, or ``None`` to disable KL).
-    """
-    import torch
 
-    new_lp: list[torch.Tensor] = []
-    old_lp: list[torch.Tensor] = []
-    adv: list[torch.Tensor] = []
-    ref_lp: list[torch.Tensor] = []
+    Returns the scalar loss. When torch is unavailable (or the rollouts carry no
+    usable log-probs) the step still returns the *numeric* GRPO loss via the
+    scalar path, so the maths stays verifiable offline; the optimizer is only
+    stepped when a real tensor graph is available. This is the honest split:
+    CI validates the direction/magnitude, a GPU run validates the gradient.
+    """
+    # Flatten groups into parallel scalar lists first — the maths is identical
+    # whether we then build tensors or not.
+    flat_new: list[float] = []
+    flat_old: list[float] = []
+    flat_adv: list[float] = []
+    flat_ref: list[float] | None = [] if ref_logprobs is not None else None
     for gi, rollouts in enumerate(groups):
         rewards = [r["reward"] for r in rollouts]
         advantages = grpo_advantage(rewards)
-        usable = [(i, r, a) for i, (r, a) in enumerate(zip(rollouts, advantages))
-                  if r.get("logprob") is not None]
-        if not usable:
-            continue
-        old_lp.append(torch.tensor([r["logprob"] for _, r, _ in usable]))
-        adv.append(torch.tensor([a for _, _, a in usable]))
-        if new_logprobs is not None and gi < len(new_logprobs):
-            nl = new_logprobs[gi]
-            new_lp.append(torch.tensor([nl[i] for i, _, _ in usable], requires_grad=True))
-        else:
-            # Honest fallback: ratio == 1 (behaviour policy is the current policy).
-            new_lp.append(torch.tensor([r["logprob"] for _, r, _ in usable], requires_grad=True))
-        if ref_logprobs is not None and gi < len(ref_logprobs) and ref_logprobs[gi] is not None:
-            ref_lp.append(torch.tensor([ref_logprobs[gi][i] for i, _, _ in usable]))
-    if not new_lp:
+        for i, (r, a) in enumerate(zip(rollouts, advantages)):
+            if r.get("logprob") is None:
+                continue
+            flat_old.append(r["logprob"])
+            flat_adv.append(a)
+            if new_logprobs is not None and gi < len(new_logprobs):
+                flat_new.append(new_logprobs[gi][i])
+            else:
+                # Honest fallback: ratio == 1 (behaviour policy is the current policy).
+                flat_new.append(r["logprob"])
+            if flat_ref is not None and gi < len(ref_logprobs) and ref_logprobs[gi] is not None:
+                flat_ref.append(ref_logprobs[gi][i])
+
+    if not flat_new:
         return 0.0
 
-    loss = grpo_loss_torch(
-        torch.cat(new_lp), torch.cat(old_lp), torch.cat(adv),
-        torch.cat(ref_lp) if ref_lp else None,
-        clip_eps=clip_eps, kl_coef=kl_coef)
+    # Scalar numeric loss — always computable, no torch, no gradient.
+    numeric_loss = grpo_loss(flat_new, flat_old, flat_adv, clip_eps=clip_eps,
+                             kl_coef=kl_coef, ref_logprobs=flat_ref)
+
+    # Tensor path — builds the differentiable graph and steps the optimizer.
+    try:
+        import torch
+    except ImportError:
+        # No torch: return the numeric loss without stepping. The optimizer is a
+        # no-op in offline/CI contexts, so the maths is still verifiable.
+        return numeric_loss
+
+    new_t = torch.tensor(flat_new, requires_grad=True)
+    old_t = torch.tensor(flat_old)
+    adv_t = torch.tensor(flat_adv)
+    ref_t = torch.tensor(flat_ref) if flat_ref else None
+    loss = grpo_loss_torch(new_t, old_t, adv_t, ref_t,
+                           clip_eps=clip_eps, kl_coef=kl_coef)
     optimizer.zero_grad()
     loss.backward()
     optimizer.step()
