@@ -181,6 +181,34 @@ def trim_history(messages: list[dict], budget: int = MAX_HISTORY_CHARS) -> list[
     return kept
 
 
+_TITLE_SENTENCE_SPLIT = re.compile(r"[。！？；!?;\n]+")
+_TITLE_MD_CODE = re.compile(r"```.*?```", re.S)
+_TITLE_MD_MARK = re.compile(r"[`*_#>|~-]+")
+
+
+def auto_title(text: str, limit: int = 24) -> str:
+    """Derive a meaningful, deterministic conversation title from a message.
+
+    Titles come from the first user message, which is often a code block, a long
+    paragraph, or a pasted snippet. This strips markdown/code syntax, collapses
+    whitespace, splits on the first sentence terminator, and trims to ``limit``
+    characters so the sidebar shows a readable summary instead of raw clutter.
+    Falls back to "新对话" for empty or markdown-only input.
+    """
+    if not text:
+        return "新对话"
+    cleaned = _TITLE_MD_CODE.sub(" ", str(text))
+    cleaned = _TITLE_MD_MARK.sub(" ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned:
+        return "新对话"
+    first = _TITLE_SENTENCE_SPLIT.split(cleaned, 1)[0].strip()
+    if not first:
+        first = cleaned
+    first = re.sub(r"\s+", " ", first).strip(" ,，。.!！?？;；:：")
+    return first[:limit].strip() or "新对话"
+
+
 class ConversationStore:
     """Thread-safe JSON-file store; no external database required."""
 
@@ -246,9 +274,16 @@ class ConversationStore:
         with self._lock:
             items = self._load()
             existing = items.get(cid, {})
+            raw_title = str(conv.get("title") or existing.get("title") or "").strip()
+            # Auto-derive a clean title from the first user message when the
+            # client sent none / the placeholder, or the title is just noise.
+            if not raw_title or raw_title == "新对话":
+                first_user = next((m.get("content") for m in (messages or [])
+                                   if m.get("role") == "user"), None)
+                raw_title = auto_title(first_user) if first_user else "新对话"
             record = {
                 "id": cid,
-                "title": str(conv.get("title") or existing.get("title") or "新对话")[:120],
+                "title": raw_title[:120],
                 "created_at": existing.get("created_at") or conv.get("created_at") or now,
                 "updated_at": now,
                 "pinned": bool(conv.get("pinned", existing.get("pinned", False))),

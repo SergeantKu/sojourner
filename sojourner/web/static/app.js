@@ -252,10 +252,19 @@
     } catch (e) { toast('读取会话失败：' + e.message, true); }
   }
 
+  function deriveTitle(text) {
+    if (!text) return '新对话';
+    let s = String(text).replace(/```[\s\S]*?```/g, ' ');
+    s = s.replace(/[`*_#>|~-]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!s) return '新对话';
+    s = s.split(/[。！？；!?;\n]+/)[0].trim();
+    return (s || '新对话').slice(0, 24);
+  }
+
   async function saveConversation() {
     if (!state.currentId || !state.messages.length) return;
     const firstUser = state.messages.find((m) => m.role === 'user')?.content || '';
-    const title = firstUser.replace(/\s+/g, ' ').slice(0, 24) || '新对话';
+    const title = deriveTitle(firstUser);
     const existing = state.convs.find((c) => c.id === state.currentId);
     try {
       await api('/api/conversations', {

@@ -161,6 +161,32 @@ class StoreTests(unittest.TestCase):
     def test_trim_history_empty(self):
         self.assertEqual(server.trim_history([], budget=100), [])
 
+    def test_auto_title_cleans_markdown_and_code(self):
+        self.assertEqual(server.auto_title(""), "新对话")
+        self.assertEqual(server.auto_title("```python\nprint(1)\n```"), "新对话")
+        # code block stripped, sentence split on punctuation
+        self.assertEqual(server.auto_title("帮我写一个脚本。要求如下：```python\nx=1\n```"), "帮我写一个脚本")
+        # markdown symbols removed, whitespace collapsed
+        self.assertEqual(server.auto_title("# 标题 **重点** - 内容"), "标题 重点 内容")
+        # long input truncated to limit (24 chars)
+        self.assertEqual(server.auto_title("这是一个非常非常非常非常非常非常非常非常长的标题句子"), "这是一个非常非常非常非常非常非常非常非常长的标题")
+        self.assertEqual(len(server.auto_title("x" * 100)), 24)
+        # inline code stripped, sentence split on ';'
+        self.assertEqual(server.auto_title("`const x = 1;` 请解释这段代码"), "const x = 1")
+
+    def test_store_auto_titles_from_first_user_message(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = server.ConversationStore(Path(tmp) / "c.json")
+            saved = store.save({"id": "t1", "title": "新对话", "messages": [
+                {"role": "user", "content": "帮我写一个快速排序。要求用 Python"},
+            ]})
+            self.assertEqual(saved["title"], "帮我写一个快速排序")
+            # explicit title is preserved
+            saved2 = store.save({"id": "t2", "title": "我的标题", "messages": [
+                {"role": "user", "content": "hello"},
+            ]})
+            self.assertEqual(saved2["title"], "我的标题")
+
     def test_resolve_backend(self):
         self.assertEqual(server.resolve_backend({"backend": "demo"})[0], "demo")
         self.assertEqual(server.resolve_backend({"backend": "local"})[0], "local")
