@@ -29,6 +29,12 @@ from .llm import LLMResponse
 from .ui import CHAT_HTML
 
 
+# Cap on the request body size. Matches the drain limit in _drain_body so a
+# client that declares a huge Content-Length cannot make the server allocate
+# unbounded memory (DoS) or block forever waiting for bytes that never arrive.
+MAX_BODY_BYTES = 16 << 20  # 16 MiB
+
+
 def prepare_messages(messages: list[dict]) -> list[dict]:
     """Match the SFT prompt: a local checkpoint expects the Sojourner system prompt first.
 
@@ -104,7 +110,7 @@ class SojournerHandler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = 0
-        remaining = max(0, min(length, 16 << 20))
+        remaining = max(0, min(length, MAX_BODY_BYTES))
         while remaining > 0:
             chunk = self.rfile.read(min(remaining, 65536))
             if not chunk:
@@ -162,6 +168,13 @@ class SojournerHandler(BaseHTTPRequestHandler):
             return
         try:
             length = int(self.headers.get("Content-Length") or 0)
+            if length > MAX_BODY_BYTES:
+                # Reject before reading: draining a claimed multi-GB body would
+                # itself block the worker, so refuse and close the connection.
+                self._error(413, f"request body too large (max {MAX_BODY_BYTES} bytes)",
+                            "invalid_request_error")
+                self.close_connection = True
+                return
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
             if not isinstance(payload, dict):
                 raise ValueError("request body must be a JSON object")

@@ -126,6 +126,26 @@ class ServeTests(unittest.TestCase):
         self.assertEqual(self.request("POST", "/v1/chat/completions", {"messages": []})[0], 400)
         self.assertEqual(self.request("GET", "/nope")[0], 404)
 
+    def test_oversized_content_length_is_rejected(self):
+        # A client that declares a huge Content-Length must get a 413 instead of
+        # the server allocating unbounded memory or blocking on a giant read.
+        import socket
+        self.start(LLMResponse(content="ok"))
+        port = self.httpd.server_address[1]
+        s = socket.create_connection(("127.0.0.1", port), timeout=10)
+        s.sendall(
+            b"POST /v1/chat/completions HTTP/1.1\r\n"
+            b"Host: 127.0.0.1\r\n"
+            b"Content-Type: application/json\r\n"
+            b"Content-Length: 2147483647\r\n"
+            b"\r\n"
+            b"{}"
+        )
+        resp = s.recv(4096).decode("utf-8", "replace")
+        s.close()
+        self.assertIn("413", resp.split("\r\n", 1)[0])
+        self.assertIn("too large", resp)
+
     def test_stream_true_returns_sse(self):
         self.start(LLMResponse(content="hello stream"))
         body = json.dumps({"messages": [{"role": "user", "content": "hi"}], "stream": True}).encode()
