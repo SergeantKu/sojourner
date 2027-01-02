@@ -47,3 +47,23 @@ sojourner = ["web/static/*"]
 [project.urls]
 Homepage = "https://github.com/SergeantKu/sojourner"
 Source = "https://github.com/SergeantKu/sojourner"
+
+[tool.pytest.ini_options]
+# Only the tests/ directory holds real tests. The runtime output directories
+# (evolution/, selfplay_runs/, eval_runs/, demo_run*, train/) contain agent- or
+# pipeline-generated files that are not tests — some are even syntactically
+# invalid on purpose (they are machine-checked failure artefacts). Collecting
+# them breaks `pytest` collection with unrelated SyntaxErrors, so scope
+# collection to tests/ and never recurse into the generated dirs.
+testpaths = ["tests"]
+norecursedirs = [
+    "evolution",
+    "selfplay_runs",
+    "eval_runs",
+    "demo_run",
+    "demo_run2",
+    "train",
+    "checkpoints",
+    "models",
+    "data",
+]
