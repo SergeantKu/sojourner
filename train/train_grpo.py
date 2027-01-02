@@ -145,10 +145,17 @@ def grpo_update(groups: list[list[dict]], optimizer, clip_eps: float,
     flat_new: list[object] = []
     flat_old: list[float] = []
     flat_adv: list[float] = []
+    # ``flat_ref`` must stay *exactly parallel* to ``flat_new``: the KL term is
+    # computed position-wise, so a rollout whose reference log-prob is missing
+    # needs a placeholder that yields KL == 0 (ref == p_new), never a skipped
+    # entry — skipping would silently misalign the reference against a different
+    # rollout's log-prob (and crash the tensor path on a length mismatch).
     flat_ref: list[float] | None = [] if ref_logprobs is not None else None
     for gi, rollouts in enumerate(groups):
         rewards = [r["reward"] for r in rollouts]
         advantages = grpo_advantage(rewards)
+        group_ref = ref_logprobs[gi] if (ref_logprobs is not None
+                                         and gi < len(ref_logprobs)) else None
         for i, (r, a) in enumerate(zip(rollouts, advantages)):
             if r.get("logprob") is None:
                 continue
@@ -159,8 +166,13 @@ def grpo_update(groups: list[list[dict]], optimizer, clip_eps: float,
             else:
                 # Honest fallback: ratio == 1 (behaviour policy is the current policy).
                 flat_new.append(r["logprob"])
-            if flat_ref is not None and gi < len(ref_logprobs) and ref_logprobs[gi] is not None:
-                flat_ref.append(ref_logprobs[gi][i])
+            if flat_ref is not None:
+                if group_ref is not None and i < len(group_ref):
+                    flat_ref.append(group_ref[i])
+                else:
+                    # Reference unavailable for this rollout: placeholder that
+                    # makes the k3 KL estimator zero (ref == p_new).
+                    flat_ref.append(float(flat_new[-1]))
 
     if not flat_new:
         return 0.0

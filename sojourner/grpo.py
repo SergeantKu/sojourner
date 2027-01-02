@@ -75,17 +75,22 @@ def grpo_loss(logprobs: Sequence[float], old_logprobs: Sequence[float],
     advantages = list(advantages)
     if not logprobs:
         return 0.0
+    refs = list(ref_logprobs) if ref_logprobs is not None else None
     total = 0.0
     n = 0
-    for p, p_old, adv in zip(logprobs, old_logprobs, advantages):
+    for idx, (p, p_old, adv) in enumerate(zip(logprobs, old_logprobs, advantages)):
         ratio = math.exp(p - p_old)
         clipped = _clamp(ratio, 1.0 - clip_eps, 1.0 + clip_eps)
         surrogate = -min(ratio * adv, clipped * adv)
         kl = 0.0
-        if ref_logprobs is not None:
-            ref = ref_logprobs[n]
-            log_ratio = ref - p
-            kl = math.exp(log_ratio) - log_ratio - 1.0
+        if refs is not None:
+            # Index by position, not a separate counter, so a reference list
+            # shorter than the rollout list degrades to "no KL" for the
+            # missing entries instead of raising an IndexError mid-step.
+            if idx < len(refs):
+                ref = refs[idx]
+                log_ratio = ref - p
+                kl = math.exp(log_ratio) - log_ratio - 1.0
         total += surrogate + kl_coef * kl
         n += 1
     return total / n

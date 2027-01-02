@@ -62,6 +62,25 @@ class LossTests(unittest.TestCase):
     def test_empty_input(self):
         self.assertEqual(grpo_loss([], [], []), 0.0)
 
+    def test_short_ref_logprobs_degrades_to_no_kl(self):
+        # A reference list shorter than the rollout list must not raise
+        # IndexError; the missing KL entries simply contribute zero, matching
+        # the "reference unavailable for this rollout" semantics used by the
+        # training loop when a ref score could not be produced.
+        loss = grpo_loss([-1.0, -0.5, 0.0], [-1.0, -1.0, -1.0],
+                         [1.0, 0.5, -0.5], kl_coef=1.0, ref_logprobs=[-1.0])
+        # Only the first token has a ref (KL 0 since ref == p); others: KL 0.
+        expected = grpo_loss([-1.0, -0.5, 0.0], [-1.0, -1.0, -1.0],
+                             [1.0, 0.5, -0.5], kl_coef=1.0,
+                             ref_logprobs=[-1.0, -0.5, 0.0])
+        self.assertAlmostEqual(loss, expected, places=9)
+
+    def test_missing_ref_logprobs_is_zero_kl(self):
+        # ref_logprobs=None disables KL entirely and equals an all-zero ref
+        # with identical p == p_old (KL is 0 when ref == p).
+        no_kl = grpo_loss([-1.0], [-1.0], [1.0], kl_coef=1.0)
+        self.assertAlmostEqual(no_kl, -1.0, places=9)
+
 
 class TorchLossTests(unittest.TestCase):
     def test_matches_scalar_and_backprops(self):
@@ -135,6 +154,37 @@ class TrainGrpoUpdateTests(unittest.TestCase):
         loss = grpo_update([[{"reward": 1.0, "logprob": None}]], self._NoOpOpt(),
                            0.2, 0.0, None)
         self.assertEqual(loss, 0.0)
+
+    def test_partial_ref_group_does_not_crash(self):
+        # One task group has reference log-probs, the other is None (the
+        # reference model failed to score it). The reference list must stay
+        # parallel to the rollout list — a skipped entry would misalign the KL
+        # term against the wrong rollout and crash the tensor path on a length
+        # mismatch. The missing group's KL placeholder makes its KL zero.
+        from train.train_grpo import grpo_update
+        new_logprobs = [[-1.3, -0.8], [-1.0, -1.2]]
+        ref_logprobs = [[-0.95, -1.05], None]
+        loss = grpo_update(self._groups(), self._NoOpOpt(), 0.2, 0.04,
+                           ref_logprobs, new_logprobs=new_logprobs)
+        self.assertNotEqual(loss, 0.0)  # ran to completion, no exception
+        self.assertTrue(isinstance(loss, float))
+
+    def test_partial_ref_group_equals_full_only_on_scored_group(self):
+        # The None group contributes zero KL; its placeholder must not change
+        # the KL of the *scored* group. Comparing against a fully-scored run
+        # where the None group's refs equal its own p_new (KL == 0) confirms
+        # the placeholder is exactly "ref == p_new".
+        from train.train_grpo import grpo_update
+        new_logprobs = [[-1.3, -0.8], [-1.0, -1.2]]
+        partial_ref = [[-0.95, -1.05], None]
+        # Second group's refs set equal to its p_new -> its KL is zero, matching
+        # the placeholder behaviour of the None group.
+        full_ref = [[-0.95, -1.05], [-1.0, -1.2]]
+        loss_partial = grpo_update(self._groups(), self._NoOpOpt(), 0.2, 0.04,
+                                   partial_ref, new_logprobs=new_logprobs)
+        loss_full = grpo_update(self._groups(), self._NoOpOpt(), 0.2, 0.04,
+                                full_ref, new_logprobs=new_logprobs)
+        self.assertAlmostEqual(loss_partial, loss_full, places=6)
 
     def test_tensor_new_logprobs_keeps_gradient(self):
         """A real --full-ratio step must not detach the current-policy log-probs.
