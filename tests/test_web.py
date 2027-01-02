@@ -958,5 +958,119 @@ class ChatModesTests(unittest.TestCase):
             finally:
                 httpd.shutdown(); httpd.server_close(); thread.join(timeout=3)
 
+class PureFunctionEdgeTests(unittest.TestCase):
+    """Boundary branches of the server module's pure helpers (offline)."""
+
+    def test_normalize_base_strips_chat_completions(self):
+        self.assertEqual(server._normalize_base("https://api.example.com/v1"), "https://api.example.com/v1")
+        self.assertEqual(server._normalize_base("https://api.example.com/v1/chat/completions"),
+                         "https://api.example.com/v1")
+        self.assertEqual(server._normalize_base("https://api.example.com/"), "https://api.example.com")
+        self.assertEqual(server._normalize_base(""), "")
+
+    def test_local_available_true_and_false(self):
+        from unittest import mock
+        with mock.patch.object(server.urllib.request, "urlopen") as uo:
+            class R:
+                status = 200
+                def __enter__(self): return self
+                def __exit__(self, *a): return False
+            uo.return_value = R()
+            self.assertTrue(server._local_available("http://127.0.0.1:8765/v1"))
+        with mock.patch.object(server.urllib.request, "urlopen", side_effect=OSError("down")):
+            self.assertFalse(server._local_available("http://127.0.0.1:8765/v1"))
+
+    def test_sanitize_settings_extra_fields(self):
+        # NaN and non-numeric fall back to defaults; extra fields pass through.
+        s = server.sanitize_settings({
+            "temperature": float("nan"), "max_tokens": "not-a-number",
+            "system_prompt": "you are helpful", "tools": [{"type": "function"}]})
+        self.assertEqual(s["temperature"], 0.7)
+        self.assertEqual(s["max_tokens"], 1024)
+        self.assertEqual(s["system_prompt"], "you are helpful")
+        self.assertEqual(s["tools"], [{"type": "function"}])
+        # absent top_p is omitted entirely
+        self.assertNotIn("top_p", server.sanitize_settings({}))
+
+    def test_resolve_backend_local_invalid_url_raises(self):
+        with self.assertRaises(ValueError):
+            server.resolve_backend({"backend": "local", "local_url": "file:///etc/passwd"})
+
+    def test_resolve_backend_auto_prefers_local_then_demo(self):
+        from unittest import mock
+        with mock.patch.object(server, "_local_available", return_value=True):
+            self.assertEqual(server.resolve_backend({})[0], "local")
+        with mock.patch.object(server, "_local_available", return_value=False):
+            self.assertEqual(server.resolve_backend({})[0], "demo")
+
+    def test_trim_history_drops_over_budget_mid_message(self):
+        # A single message that alone exceeds the budget, after the system head
+        # is kept, hits the `remaining - cost < 0` branch (the tail-reserve
+        # guard is bypassed because kept already equals just the head).
+        msgs = [{"role": "system", "content": "sys"},
+                {"role": "user", "content": "x" * 500}]
+        out = server.trim_history(msgs, budget=10)
+        # The system prompt survives; the oversized message is dropped.
+        self.assertEqual(out[0]["role"], "system")
+        self.assertNotIn("x" * 500, [m["content"] for m in out])
+
+    def test_store_list_tolerates_non_list_messages(self):
+        # A stored conversation whose "messages" is not a list must not crash
+        # the listing (it is coerced to empty).
+        with tempfile.TemporaryDirectory() as tmp:
+            store = server.ConversationStore(Path(tmp) / "c.json")
+            store._flush({"bad": {"title": "t", "messages": "not-a-list",
+                                  "created_at": "", "updated_at": ""}})
+            items = store.list()
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0]["message_count"], 0)
+
+    def test_auto_title_falls_back_when_first_empty(self):
+        # Input whose first sentence is only punctuation falls back to cleaned.
+        self.assertEqual(server.auto_title("！！！待处理"), "待处理")
+
+    def test_citation_footer_adds_when_missing_citations(self):
+        result = {"results": [{"title": "A", "url": "https://a.example"}]}
+        footer = server._citation_footer(result, "没有引用的答案")
+        self.assertIn("[1] A — https://a.example", footer)
+        self.assertIn("平台根据联网检索结果自动附上", footer)
+
+    def test_search_reasoning_has_and_lacks_results(self):
+        with_results = server._search_reasoning({"query": "q", "results": [{"title": "A", "url": "u"}]})
+        self.assertIn("已获得 1 条可引用资料", with_results)
+        no_results = server._search_reasoning({"query": "q", "results": []})
+        self.assertIn("未获得可用资料", no_results)
+        self.assertEqual(server._search_reasoning(None), "")
+
+    def test_demo_reasoning_with_search_result(self):
+        text = server._demo_reasoning([{"role": "user", "content": "你好"}],
+                                      search_result={"query": "q", "results": [{"title": "A", "url": "u"}]})
+        self.assertIn("本地演示推理", text)
+        self.assertIn("本地检索流程记录", text)
+
+    def test_demo_reply_lora_and_api_branches(self):
+        self.assertIn("LoRA 为什么省显存", server.demo_reply([{"role": "user", "content": "什么是 LoRA 微调"}]))
+        self.assertIn("多会话 AI 应用 API 设计", server.demo_reply([{"role": "user", "content": "设计一个 API 接口"}]))
+        # fallback branch (no keyword matched)
+        self.assertIn("已收到你的问题", server.demo_reply([{"role": "user", "content": "随便聊聊"}]))
+        self.assertIn("（空消息）", server.demo_reply([]))
+
+    def test_upstream_call_shapes_request_and_rejects_invalid(self):
+        from unittest import mock
+        class Resp:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        resp = Resp()
+        with mock.patch.object(server.urllib.request, "urlopen", return_value=resp) as uo:
+            out = server._upstream_call("https://api.example.com/v1", "secret", {"x": 1})
+        self.assertIs(out, resp)
+        # request went to /chat/completions with Authorization + JSON body
+        req = uo.call_args[0][0]
+        self.assertTrue(req.full_url.endswith("/chat/completions"))
+        self.assertEqual(req.headers["Authorization"], "Bearer secret")
+        with self.assertRaises(ValueError):
+            server._upstream_call("file:///etc/passwd", "", {})
+
+
 if __name__ == "__main__":
     unittest.main()
