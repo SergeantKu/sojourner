@@ -105,6 +105,39 @@ class ThreeTierDecisionTests(unittest.TestCase):
         self.assertEqual(d.action, "deny")
         self.assertEqual(d.layer, "denylist")
 
+    def test_readonly_allowlist_rejects_command_chains(self):
+        # A read-only command prefix must not let a trailing mutating command
+        # (chained via ; / && / || / | / & / redirection) slip through the
+        # allowlist as auto-approved. Such chains must fall back to "ask".
+        p = self._policy("ask")
+        for command in (
+            "ls; del important.txt",
+            "cat a.txt; echo hacked > out.txt",
+            "git status; mv secret.txt /tmp/",
+            "pwd && python -c 'x'",
+            "dir & echo pwned",
+            "ls | rm x",
+            "cat a.txt > out.txt",
+        ):
+            d = p.evaluate("run_shell", {"command": command})
+            self.assertEqual(d.action, "ask", f"chain should ask, got {d.action}: {command!r}")
+
+    def test_readonly_allowlist_permits_plain_reads(self):
+        p = self._policy("ask")
+        for command in (
+            "ls",
+            "ls -la",
+            "cat a.txt",
+            "git status",
+            "git diff",
+            "pwd",
+            "python -m pytest tests/test_permissions.py",
+            "python -m unittest tests.test_agent",
+            "dir",
+        ):
+            d = p.evaluate("run_shell", {"command": command})
+            self.assertEqual(d.action, "allow", f"plain read should allow, got {d.action}: {command!r}")
+
 
 class ApprovalMemoryTests(unittest.TestCase):
     def setUp(self):

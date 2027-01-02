@@ -111,10 +111,16 @@ _DENY_RULES: list[tuple[re.Pattern, str]] = [
      "fork bomb"),
 ]
 
-# Read-only shell commands that never modify the workspace.
+# Read-only shell commands that never modify the workspace. The pattern is
+# anchored at *both* ends and explicitly rejects shell metacharacters that
+# would let a command chain / redirect / background a second, mutating command
+# (e.g. "ls; rm -rf ." would otherwise match the "ls" prefix and be
+# auto-approved under the ask tier). Anything with a separator is NOT read-only.
 _READONLY_CMD = re.compile(
-    r"^\s*(?:pytest|git\s+(?:status|diff|log|show|branch)\b|ls\b|dir\b|cat\b|type\b|"
-    r"pwd\b|python\s+-m\s+(?:pytest|unittest)\b)",
+    r"^(?:pytest(?:\.exe)?|git\s+(?:status|diff|log|show|branch)\b|"
+    r"ls(?:\.exe)?(?:\s+[^\s;&|<>]*)*|dir(?:\s+[^\s;&|<>]*)*|"
+    r"cat(?:\.exe)?(?:\s+[^\s;&|<>]*)*|type(?:\s+[^\s;&|<>]*)*|"
+    r"pwd(?:\.exe)?|python\s+-m\s+(?:pytest|unittest)(?:\s+\S+)*)\s*$",
     re.I,
 )
 
