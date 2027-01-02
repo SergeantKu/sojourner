@@ -16,9 +16,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from sojourner.evolution import (  # noqa: E402
-    EvolutionConfig, TaskSpec, append_verified, build_dataset, evolve,
-    generate_specs, load_state, normalise_metrics, read_jsonl, record_key,
-    replay_spec, should_promote, transcript_key, verify_specs,
+    EvolutionConfig, TaskSpec, append_verified, build_dataset, difficulty_mix,
+    evolve, generate_specs, load_state, normalise_metrics, read_jsonl,
+    record_key, replay_spec, should_promote, transcript_key, verify_specs,
 )
 from sojourner.native_format import render_transcript  # noqa: E402
 
@@ -36,7 +36,8 @@ class SynthesisTests(unittest.TestCase):
     def test_builder_weighting_and_curriculum(self):
         from collections import Counter
         all_builders = {"cli", "unittest", "data", "sort_filter",
-                        "str_format", "edit_fix", "json_csv"}
+                        "str_format", "edit_fix", "json_csv",
+                        "module", "recursion"}
         specs = generate_specs(7, 120)
         self.assertEqual({s.builder for s in specs}, all_builders)
         weighted = generate_specs(7, 30, weights={"cli": 9, "unittest": 1, "data": 1})
@@ -47,6 +48,29 @@ class SynthesisTests(unittest.TestCase):
         # zero / missing weights fall back to the uniform mix
         self.assertEqual({s.builder for s in generate_specs(7, 120, weights={})},
                          all_builders)
+
+    def test_difficulty_rungs_and_mix(self):
+        from collections import Counter
+        # every builder carries a valid difficulty rung
+        from sojourner.evolution import _BUILDER_DIFFICULTY
+        self.assertEqual(set(_BUILDER_DIFFICULTY), set(b.__name__.lstrip("_").removesuffix("_spec")
+                                                        for b in __import__("sojourner.evolution",
+                                                                            fromlist=["_BUILDERS"])._BUILDERS))
+        self.assertTrue(all(d in ("easy", "medium", "hard")
+                            for d in _BUILDER_DIFFICULTY.values()))
+        # difficulty-weighted generation climbs toward hard
+        hard = generate_specs(7, 200, difficulty_weights={"easy": 1, "medium": 1, "hard": 9})
+        easy = generate_specs(7, 200, difficulty_weights={"easy": 9, "medium": 1, "hard": 1})
+        ch, ce = Counter(s.difficulty for s in hard), Counter(s.difficulty for s in easy)
+        self.assertGreater(ch["hard"], ce["hard"])
+        self.assertGreater(ce["easy"], ch["easy"])
+        # difficulty_mix climbs with completion rate
+        low = difficulty_mix({"best": {"completed": 0, "total": 4}})
+        high = difficulty_mix({"best": {"completed": 4, "total": 4}})
+        self.assertGreater(low["easy"], high["easy"])
+        self.assertGreater(high["hard"], low["hard"])
+        self.assertEqual(set(difficulty_mix(None)), {"easy", "medium", "hard"})
+        self.assertTrue(all(v > 0 for v in difficulty_mix(None).values()))
 
     def test_each_builder_verifies_independently(self):
         # Every generator family must produce tasks that verify on their own,
@@ -257,7 +281,7 @@ class EndlessEvolutionTests(unittest.TestCase):
             config = self._config(root, endless=True, stall_limit=3)
             cycles = []
 
-            def fake_run(cfg, cycle, state, weights=None):
+            def fake_run(cfg, cycle, state, weights=None, difficulty_weights=None):
                 cycles.append(cycle)
                 return {"cycle": cycle, "decision": {"promoted": False, "reason": "no gain"}}
 
@@ -276,7 +300,7 @@ class EndlessEvolutionTests(unittest.TestCase):
             state_dir.mkdir()
             seen = []
 
-            def fake_run(cfg, cycle, state, weights=None):
+            def fake_run(cfg, cycle, state, weights=None, difficulty_weights=None):
                 seen.append(cycle)
                 if len(seen) == 2:  # the user presses stop during cycle 2
                     (state_dir / "STOP").write_text("now", encoding="utf-8")
@@ -296,7 +320,7 @@ class EndlessEvolutionTests(unittest.TestCase):
             config = self._config(root, endless=True, stall_limit=1, per_cycle=1)
             received = []
 
-            def fake_run(cfg, cycle, state, weights=None):
+            def fake_run(cfg, cycle, state, weights=None, difficulty_weights=None):
                 received.append(weights)
                 return {"cycle": cycle, "decision": {"promoted": False}}
 

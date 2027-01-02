@@ -21,7 +21,7 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 | 项目状态 | |
 | --- | --- |
 | 在线站点 | **https://sojourner-ai.com**（Cloudflare Tunnel，已上线） |
-| 离线单测 | 232 项，全部通过（无需 API / GPU） |
+| 离线单测 | 233 项，全部通过（无需 API / GPU） |
 | 作者 | Shaojun Gu |
 | 许可证 | MIT（代码、SFT 数据、适配器权重） |
 | 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，84 步 / 16.8 分钟 |
@@ -130,7 +130,7 @@ sojourner/
 ├── scripts/
 │   └── publish_github.py # 一键创建公开 GitHub 仓库并推送（需自己的 token）
 ├── evolution/           # 自进化状态、逐轮历史与产物（git 忽略）
-├── tests/                # 232 项离线单测（脚本化假模型，无需 API / GPU）
+├── tests/                # 233 项离线单测（脚本化假模型，无需 API / GPU）
 ├── MODEL_CARD.md         # Sojourner-1.5B 模型卡
 ├── CONTRIBUTING.md       # 贡献指南
 ├── pyproject.toml        # 可安装包定义（core 零依赖，train 为可选依赖组）
@@ -343,7 +343,7 @@ python train/self_play.py --local-model checkpoints/sojourner-lora-merged \
 
 | 步骤 | 做什么 | 由谁判定 |
 | --- | --- | --- |
-| 1 合成 | 按 `--seed` 确定性生成参数化任务（CLI 脚本 / unittest 模块 / 数据文件 + 脚本 / 排序过滤 / 字符串格式化 / 修复坏代码 / JSON↔CSV 转换七类） | 无模型参与 |
+| 1 合成 | 按 `--seed` 确定性生成参数化任务（CLI 脚本 / unittest 模块 / 数据文件 + 脚本 / 排序过滤 / 字符串格式化 / 修复坏代码 / JSON↔CSV 转换 / 多文件模块导入 / 递归算法九类，分 easy·medium·hard 三档难度） | 无模型参与 |
 | 2 验证 | 把「标准答案」的工具调用序列通过真实工具执行器回放，再跑文件存在 + 命令退出码/关键字检查 | 可执行环境 |
 
 回放时，每个工具调用前的 assistant 回合会注入一句**确定性的「先想再动手」推理**（如"我先看一下目录里有什么""我写这个文件""我跑这条命令来验证"），随工具调用一起进入可训练段——这样 SFT 数据教模型**规划再行动**，而不是无脑吐 `tool_call`。推理文本只从动作本身推导、不含随机，保证合成可复现、去重稳定，且与 `local_hf.py` 的 `<think>` 解析、`native_format.py` 的 assistant-only 掩码天然对齐（推理与工具调用同属可训练段）。
@@ -378,6 +378,9 @@ python -m sojourner.cli evolve --endless --stall-limit 3 \
 
 - 连续循环「合成 → 验证 → 训练 → 评测 → 晋升」，每轮自动读取最近历史里各任务族的合成通过率，
   生成「课程权重」（通过率高的任务族多产数据，失败多的降权但保留探索），让进化有方向而非盲目随机。
+- **难度课程**：任务分 easy·medium·hard 三档，每轮按当前 best 模型的完成率动态调整难度配额
+  （完成率低时 easy 主导以巩固工具调用协议，完成率升高后逐步偏向 hard 的跨模块/递归任务），
+  让进化像课程一样从简到难爬坡，而不是永远均匀采样同质模板。
 - 三重安全阀：**停滞保护**（连续 `--stall-limit` 轮无晋升自动停止，默认 3）、**STOP 文件优雅停止**
   （当前轮跑完才停，状态始终一致）、**晋升门**（每轮仍只有严格改善才替换 best 模型，失败自动回滚）。
 - 网页端面板提供「∞ 无限进化」按钮、停滞轮数参数、**进化统计面板**（完整轮次、晋升次数、各任务族合成通过率与下一轮课程权重）与实时日志，公开部署仍默认禁用执行（`SOJOURNER_EVOLUTION=1` 才开启）。
@@ -477,7 +480,7 @@ PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:64 python -u train/train_lora.py \
 - 模型在较长任务上仍会生成重复退化内容、空回复或代码语法错误（少括号、测试类未继承 `TestCase` 等），导致评测失败；
   评测 0/4、自博弈 0/12 说明 1.5B 底座 + 48 条 SFT 数据还不足以支撑独立开发任务。
 - 与云端大模型相比，本项目定位是「本地、零 token、开源可复现的样板与数据/训练/服务全链路」，不承诺在通用能力上超越商业大模型。
-- 自进化闭环只覆盖「可自动判分的小任务 → 工具调用协议」这一窄域；合成任务族目前只有 3 类参数化模板，
+- 自进化闭环只覆盖「可自动判分的小任务 → 工具调用协议」这一窄域；合成任务族目前有 9 类参数化模板（分 easy·medium·hard 三档难度），
   不会自动发明新工具或新推理能力，也不改变底座架构。要真正提升通用能力仍需要更强底座与大量真实轨迹。
 - `--assistant-only` 仅支持 DeepSeek 原生格式的 tokenizer；训练脚本要求在 transformers < 5 上运行。
 - 本地推理为 fp16、单卡加载，6GB 显存下 `1.5B` 可用；默认贪心解码，`--samples N --temperature T` 可做 best-of-N 采样选择（首个可解析出工具调用的候选胜出）。

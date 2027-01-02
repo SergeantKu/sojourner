@@ -51,10 +51,12 @@ class TaskSpec:
     checks: list[dict]
     actions: list[list[tuple[str, dict]]]  # groups = assistant turns
     builder: str = "cli"  # which generator family produced this task
+    difficulty: str = "easy"  # "easy" | "medium" | "hard" — curriculum difficulty rung
 
     def as_dict(self) -> dict:
         return {"id": self.id, "task": self.task, "checks": self.checks,
-                "actions": [[[name, args] for name, args in group] for group in self.actions]}
+                "actions": [[[name, args] for name, args in group] for group in self.actions],
+                "builder": self.builder, "difficulty": self.difficulty}
 
 
 def _file_check(path: str) -> dict:
@@ -86,7 +88,7 @@ def _cli_spec(rng: random.Random, tag: str) -> TaskSpec:
             [("write_file", {"path": f"{stem}.py", "content": code})],
             [("run_shell", {"command": f"python {stem}.py {arg}"})],
             [("finish", {"summary": f"Created {stem}.py and verified it prints {expected}."})],
-        ])
+        ], difficulty="easy")
 
 
 def _unittest_spec(rng: random.Random, tag: str) -> TaskSpec:
@@ -114,7 +116,7 @@ def _unittest_spec(rng: random.Random, tag: str) -> TaskSpec:
              ("write_file", {"path": f"test_{stem}.py", "content": tests})],
             [("run_shell", {"command": f"python -m unittest test_{stem}"})],
             [("finish", {"summary": f"Created {stem}.py and test_{stem}.py; unittest passed."})],
-        ])
+        ], difficulty="medium")
 
 
 def _data_spec(rng: random.Random, tag: str) -> TaskSpec:
@@ -142,7 +144,7 @@ def _data_spec(rng: random.Random, tag: str) -> TaskSpec:
              ("write_file", {"path": f"{stem}.py", "content": script})],
             [("run_shell", {"command": f"python {stem}.py {data_name}"})],
             [("finish", {"summary": f"Wrote {data_name} and {stem}.py; verified count and sum."})],
-        ])
+        ], difficulty="medium")
 
 
 def _sort_filter_spec(rng: random.Random, tag: str) -> TaskSpec:
@@ -175,7 +177,7 @@ def _sort_filter_spec(rng: random.Random, tag: str) -> TaskSpec:
             [("write_file", {"path": f"{stem}.py", "content": code})],
             [("run_shell", {"command": f"python {stem}.py {data} {threshold}"})],
             [("finish", {"summary": f"Created {stem}.py; filtered+sorting verified."})],
-        ])
+        ], difficulty="medium")
 
 
 def _str_format_spec(rng: random.Random, tag: str) -> TaskSpec:
@@ -224,7 +226,7 @@ def _str_format_spec(rng: random.Random, tag: str) -> TaskSpec:
             [("write_file", {"path": f"{stem}.py", "content": code})],
             [("run_shell", {"command": f"python {stem}.py {call}"})],
             [("finish", {"summary": f"Created {stem}.py; transform verified."})],
-        ])
+        ], difficulty="easy")
 
 
 def _edit_fix_spec(rng: random.Random, tag: str) -> TaskSpec:
@@ -252,7 +254,7 @@ def _edit_fix_spec(rng: random.Random, tag: str) -> TaskSpec:
                             "new": f"return n * {target} + {target}"})],
             [("run_shell", {"command": f"python -c \"from {stem} import transform; print(transform({arg}))\""})],
             [("finish", {"summary": f"Fixed {stem}.py; transform({arg}) == {expected}."})],
-        ])
+        ], difficulty="medium")
 
 
 def _json_csv_spec(rng: random.Random, tag: str) -> TaskSpec:
@@ -284,37 +286,132 @@ def _json_csv_spec(rng: random.Random, tag: str) -> TaskSpec:
              ("write_file", {"path": f"{stem}.py", "content": code})],
             [("run_shell", {"command": f"python {stem}.py {data_name}"})],
             [("finish", {"summary": f"Wrote {data_name} and {stem}.py; conversion verified."})],
-        ])
+        ], difficulty="medium")
+
+
+def _module_spec(rng: random.Random, tag: str) -> TaskSpec:
+    """Multi-file library + importer: the hard rung of the curriculum.
+
+    Requires the model to author *two* files with a cross-module import and a
+    second script that consumes the first. Unlike the single-file builders this
+    forces the model to keep a public name stable across a module boundary, the
+    first concrete step past template-filling.
+    """
+    stem = f"mod_{tag}"
+    lib_name, app_name = f"{stem}_math.py", f"{stem}_app.py"
+    a, b = rng.randint(2, 12), rng.randint(1, 12)
+    lib = (f"def add(x, y):\n    return x + y\n\n\n"
+           f"def scale(n, factor={a}):\n    return n * factor\n\n\n"
+           f"OFFSET = {b}\n")
+    app = (f"from {stem}_math import add, scale, OFFSET\n\n"
+           "if __name__ == '__main__':\n"
+           "    print(add(scale(3), OFFSET))\n")
+    expected = 3 * a + b
+    task = (f"Create {lib_name} with add(x, y), scale(n) that multiplies by {a}, "
+            f"and a module constant OFFSET={b}. Then create {app_name} that imports "
+            f"add, scale and OFFSET from {stem}_math and prints add(scale(3), OFFSET). "
+            f"Run python {app_name}.")
+    return TaskSpec(
+        id=f"module_{tag}", task=task,
+        checks=[_file_check(lib_name), _file_check(app_name),
+                _cmd_check(f"python {app_name}", str(expected))],
+        actions=[
+            [("list_dir", {"path": "."})],
+            [("write_file", {"path": lib_name, "content": lib}),
+             ("write_file", {"path": app_name, "content": app})],
+            [("run_shell", {"command": f"python {app_name}"})],
+            [("finish", {"summary": f"Created {lib_name} and {app_name}; cross-module import verified."})],
+        ], difficulty="hard")
+
+
+def _recursion_spec(rng: random.Random, tag: str) -> TaskSpec:
+    """Recursive algorithm task: the top rung of the curriculum.
+
+    A closed-form solution (linear, no loops needed) that a model can only
+    express if it reasons about a base case and a self-call. Deliberately kept
+    minimal so the *structure* of recursion — not library knowledge — is what
+    is being taught.
+    """
+    stem = f"rec_{tag}"
+    base, step = rng.randint(1, 5), rng.randint(1, 5)
+    n = rng.randint(5, 9)
+    # sum_down(n) = base + step * (n + (n-1) + ... + 0)
+    expected = base + step * (n * (n + 1) // 2)
+    code = (f"def sum_down(n):\n"
+            f"    if n == 0:\n"
+            f"        return {base}\n"
+            f"    return {step} * n + sum_down(n - 1)\n\n"
+            "if __name__ == '__main__':\n"
+            "    import sys\n"
+            "    print(sum_down(int(sys.argv[1])))\n")
+    task = (f"Create {stem}.py with a recursive function sum_down(n) that returns "
+            f"{base} when n==0 and otherwise {step}*n + sum_down(n-1). "
+            f"Run python {stem}.py {n}.")
+    return TaskSpec(
+        id=f"recursion_{tag}", task=task,
+        checks=[_file_check(f"{stem}.py"),
+                _cmd_check(f"python {stem}.py {n}", str(expected))],
+        actions=[
+            [("list_dir", {"path": "."})],
+            [("write_file", {"path": f"{stem}.py", "content": code})],
+            [("run_shell", {"command": f"python {stem}.py {n}"})],
+            [("finish", {"summary": f"Created {stem}.py; recursion verified."})],
+        ], difficulty="hard")
 
 
 _BUILDERS = (_cli_spec, _unittest_spec, _data_spec,
-             _sort_filter_spec, _str_format_spec, _edit_fix_spec, _json_csv_spec)
+             _sort_filter_spec, _str_format_spec, _edit_fix_spec, _json_csv_spec,
+             _module_spec, _recursion_spec)
 _BUILDER_NAMES = tuple(b.__name__.lstrip("_").removesuffix("_spec") for b in _BUILDERS)
+_DIFFICULTIES = ("easy", "medium", "hard")
+
+# Difficulty rung each generator family produces. The curriculum uses this to
+# climb from consolidation (easy) to exploration (hard) as the model improves,
+# instead of sampling every family uniformly forever.
+_BUILDER_DIFFICULTY: dict[str, str] = {
+    "cli": "easy", "str_format": "easy",
+    "unittest": "medium", "data": "medium", "sort_filter": "medium",
+    "edit_fix": "medium", "json_csv": "medium",
+    "module": "hard", "recursion": "hard",
+}
 
 
 def generate_specs(seed: int, count: int, tag_prefix: str = "c",
-                   weights: dict | None = None) -> list[TaskSpec]:
+                   weights: dict | None = None,
+                   difficulty_weights: dict | None = None) -> list[TaskSpec]:
     """Deterministic, parameterised tasks; the same seed always yields the same specs.
 
     ``weights`` maps builder names ("cli", "unittest", "data") to positive floats so
     endless evolution can steer generation towards generator families that verify well.
+
+    ``difficulty_weights`` maps "easy"/"medium"/"hard" to positive floats that scale
+    every builder in that rung. The final sampling probability of a builder is its
+    builder weight multiplied by its rung weight, which lets the curriculum climb the
+    difficulty ladder (easy -> hard) as the model improves while still favouring the
+    builders that verified reliably. Omit either map for a uniform fallback.
     """
     rng = random.Random(seed)
     names = list(_BUILDER_NAMES)
     weights = weights or {}
-    vals = {n: float(weights.get(n) or 0) for n in names}
-    pool = [n for n in names if vals[n] > 0]
+    difficulty_weights = difficulty_weights or {}
+    builder_vals = {n: float(weights.get(n) or 0) for n in names}
+    diff_vals = {d: float(difficulty_weights.get(d) or 0) for d in _DIFFICULTIES}
+    pool = [n for n in names if builder_vals[n] > 0]
     if not pool:
         pool = names
-        vals = {n: 1.0 for n in names}
-    total = sum(vals[n] for n in pool)
+        builder_vals = {n: 1.0 for n in names}
+    if not any(diff_vals[d] > 0 for d in _DIFFICULTIES):
+        diff_vals = {d: 1.0 for d in _DIFFICULTIES}
+    # combined weight = builder weight x rung weight (never zero for pooled builders)
+    combined = {n: builder_vals[n] * diff_vals[_BUILDER_DIFFICULTY[n]] for n in pool}
+    total = sum(combined.values())
     specs: list[TaskSpec] = []
     for index in range(max(0, count)):
         pick = rng.random() * total
         acc = 0.0
         name = pool[-1]
         for n in pool:
-            acc += vals[n]
+            acc += combined[n]
             if pick <= acc:
                 name = n
                 break
@@ -347,6 +444,27 @@ def curriculum(state_dir: Path | str, history_limit: int = 6) -> dict | None:
             continue
         weights[name] = round(0.4 + verified / generated, 3)
     return weights or None
+
+
+def difficulty_mix(state: dict | None) -> dict[str, float]:
+    """Difficulty rung quotas that climb as the model improves.
+
+    The curriculum should start on easy tasks (consolidate the tool-call
+    protocol) and shift toward hard tasks (multi-file, recursive) as the best
+    model's completion rate rises. No measured baseline -> a gentle easy-heavy
+    start; a model that already completes most held-out tasks -> hard-heavy.
+
+    Returns ``{"easy": w, "medium": w, "hard": w}`` with positive weights.
+    """
+    best = state or {}
+    metrics = normalise_metrics(best.get("best"))
+    completion = metrics["completion_rate"]  # 0..1, defaults to 0
+    # Smooth climb: easy weight decays, hard weight grows with completion.
+    easy = round(max(0.25, 1.0 - completion), 3)
+    hard = round(min(1.0, 0.25 + completion), 3)
+    medium = round(max(0.35, 1.0 - abs(completion - 0.5)), 3)  # anchored, peaks mid-progress
+    # Floor each rung so the curriculum never abandons a difficulty entirely.
+    return {"easy": max(0.1, easy), "medium": max(0.1, medium), "hard": max(0.1, hard)}
 
 
 # --------------------------------------------------------------------------
@@ -682,7 +800,8 @@ def _evaluate_candidate(config: EvolutionConfig, cycle_dir: Path, model: Path) -
 
 
 def run_cycle(config: EvolutionConfig, cycle: int, state: dict,
-              weights: dict | None = None) -> dict:
+              weights: dict | None = None,
+              difficulty_weights: dict | None = None) -> dict:
     """Run one evolution cycle and return its history entry."""
     state_dir = config.path(config.state_dir)
     cycle_dir = state_dir / f"cycle_{cycle:03d}"
@@ -692,18 +811,25 @@ def run_cycle(config: EvolutionConfig, cycle: int, state: dict,
                    "seed": tag_seed, "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
                    "dir": str(cycle_dir)}
 
-    specs = generate_specs(tag_seed, config.per_cycle, tag_prefix=f"c{cycle}_", weights=weights)
+    specs = generate_specs(tag_seed, config.per_cycle, tag_prefix=f"c{cycle}_",
+                           weights=weights, difficulty_weights=difficulty_weights)
     records, reports = verify_specs(specs, cycle_dir / "synthesis")
     new = append_verified(config.path(config.auto_sft), records)
     per_builder: dict[str, dict] = {}
+    per_difficulty: dict[str, dict] = {}
     for spec, report in zip(specs, reports):
         cell = per_builder.setdefault(spec.builder, {"generated": 0, "verified": 0})
         cell["generated"] += 1
         if report.get("passed"):
             cell["verified"] += 1
+        dcell = per_difficulty.setdefault(spec.difficulty, {"generated": 0, "verified": 0})
+        dcell["generated"] += 1
+        if report.get("passed"):
+            dcell["verified"] += 1
     entry["synthesis"] = {"generated": len(specs), "verified": len(records),
                           "new_examples": new, "reports": reports,
-                          "per_builder": per_builder}
+                          "per_builder": per_builder, "per_difficulty": per_difficulty,
+                          "difficulty_weights": difficulty_weights}
     (cycle_dir / "synthesis.json").write_text(
         json.dumps(entry["synthesis"], ensure_ascii=False, indent=2), encoding="utf-8")
     _log(config, f"cycle {cycle}: verified {len(records)}/{len(specs)} synthesised tasks, "
@@ -808,11 +934,16 @@ def evolve(config: EvolutionConfig) -> list[dict]:
                          "start another run (or delete the file) to continue")
             break
         weights = curriculum(state_dir) if config.endless else None
+        difficulty_weights = difficulty_mix(state) if config.endless else None
         if config.endless and weights:
             _log(config, "curriculum weights from recent pass rates: " +
                  ", ".join(f"{k}={v}" for k, v in sorted(weights.items())))
+        if config.endless and difficulty_weights:
+            _log(config, "difficulty mix from current best: " +
+                 ", ".join(f"{k}={v}" for k, v in sorted(difficulty_weights.items())))
         cycle += 1
-        entry = run_cycle(config, cycle, state, weights=weights)
+        entry = run_cycle(config, cycle, state, weights=weights,
+                          difficulty_weights=difficulty_weights)
         entries.append(entry)
         if not config.endless:
             continue
