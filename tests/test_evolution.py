@@ -820,5 +820,261 @@ class VerifySpecsReasonTests(unittest.TestCase):
         self.assertEqual(reports[0]["reason"], "tool call failed")
 
 
+class SubprocessOrchestrationTests(unittest.TestCase):
+    """The cycle shell-outs (_run/_collect_self_play/_train_candidate/
+    _evaluate_candidate/_measure_baseline) are pure command construction plus
+    return-code branching. They run offline by intercepting subprocess.run."""
+
+    @staticmethod
+    def _config(root: Path, quiet: bool = True, **kw) -> EvolutionConfig:
+        return EvolutionConfig(root=root, state_dir=str(root / "state"), quiet=quiet, **kw)
+
+    def test_run_writes_log_and_reports_failure_tail(self):
+        import sojourner.evolution as ev
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = self._config(root)
+            log_path = root / "logs" / "x.log"
+            proc = type("Proc", (), {"returncode": 0, "stdout": "ok\n", "stderr": ""})()
+            with mock.patch("subprocess.run", return_value=proc) as mrun:
+                result = ev._run(config, ["python", "a.py"], log_path)
+            self.assertEqual(result.returncode, 0)
+            self.assertTrue(log_path.is_file())
+            self.assertEqual(log_path.read_text(encoding="utf-8"), "ok\n")
+            # cwd must be the project root, capture output, replace errors
+            self.assertEqual(mrun.call_args.kwargs["cwd"], str(root))
+            self.assertTrue(mrun.call_args.kwargs["capture_output"])
+            self.assertEqual(mrun.call_args.kwargs["errors"], "replace")
+
+    def test_run_nonzero_prints_tail_when_not_quiet(self):
+        import sojourner.evolution as ev
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = self._config(root)  # quiet=True -> no tail print
+            log_path = root / "x.log"
+            proc = type("Proc", (), {"returncode": 1, "stdout": "l1\nl2\nl3\n", "stderr": "err\n"})()
+            with mock.patch("subprocess.run", return_value=proc), \
+                 mock.patch("builtins.print") as mprint:
+                result = ev._run(config, ["python", "a.py"], log_path)
+            self.assertEqual(result.returncode, 1)
+            # quiet=True suppresses the tail print; log still captures both streams
+            self.assertEqual(log_path.read_text(encoding="utf-8"), "l1\nl2\nl3\nerr\n")
+
+    def test_run_nonzero_prints_tail_when_verbose(self):
+        import sojourner.evolution as ev
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = self._config(root, quiet=False)
+            log_path = root / "x.log"
+            proc = type("Proc", (), {"returncode": 2, "stdout": "a\nb\n", "stderr": "boom\n"})()
+            with mock.patch("subprocess.run", return_value=proc), \
+                 mock.patch("builtins.print") as mprint:
+                ev._run(config, ["python", "a.py"], log_path)
+            # tail printed for a failing command when not quiet
+            printed = "".join(str(c.args[0]) for c in mprint.call_args_list)
+            self.assertIn("a\nb", printed)
+
+    def test_collect_self_play_command_shape(self):
+        import sojourner.evolution as ev
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = self._config(root, seed=7, self_play_attempts=4, samples=2,
+                                  self_play_synthesize=True, self_play_count=5)
+            cycle_dir = root / "state" / "cycle_001"
+            captured = []
+            def fake_run(cfg, cmd, log_path):
+                captured.append(cmd)
+                return type("Proc", (), {"returncode": 0})()
+            with mock.patch.object(ev, "_run", fake_run):
+                ev._collect_self_play(config, cycle_dir, "best_model_dir", 2)
+            cmd = captured[0]
+            self.assertIn("train/self_play.py", cmd[1])
+            self.assertIn("--append", cmd)
+            # synthesize branch appends --synthesize/--count/--seed
+            self.assertIn("--synthesize", cmd)
+            self.assertIn("--count", cmd)
+            self.assertIn("5", cmd)
+
+    def test_collect_self_play_without_synthesize(self):
+        import sojourner.evolution as ev
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = self._config(root, self_play_synthesize=False)
+            cycle_dir = root / "state" / "cycle_001"
+            captured = []
+            def fake_run(cfg, cmd, log_path):
+                captured.append(cmd)
+                return type("Proc", (), {"returncode": 0})()
+            with mock.patch.object(ev, "_run", fake_run):
+                ev._collect_self_play(config, cycle_dir, "m", 1)
+            self.assertNotIn("--synthesize", captured[0])
+
+    def test_train_candidate_success(self):
+        import sojourner.evolution as ev
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = self._config(root)
+            cycle_dir = root / "state" / "cycle_001"
+            cycle_dir.mkdir(parents=True)
+            output = cycle_dir / "lora"
+            merged = cycle_dir / "lora-merged"
+            merged.mkdir(parents=True)
+            (merged / "config.json").write_text("{}", encoding="utf-8")
+            def fake_run(cfg, cmd, log_path):
+                # simulate trainer writing summary + merged config
+                output.mkdir(parents=True, exist_ok=True)
+                (output / "training_summary.json").write_text(
+                    json.dumps({"best_eval_loss": 0.4}), encoding="utf-8")
+                return type("Proc", (), {"returncode": 0})()
+            with mock.patch.object(ev, "_run", fake_run):
+                result, summary = ev._train_candidate(config, cycle_dir, root / "d.jsonl")
+            self.assertEqual(result, merged)
+            self.assertEqual(summary, {"best_eval_loss": 0.4})
+
+    def test_train_candidate_failure_returns_none(self):
+        import sojourner.evolution as ev
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = self._config(root)
+            cycle_dir = root / "state" / "cycle_001"
+            cycle_dir.mkdir(parents=True)
+            def fake_run(cfg, cmd, log_path):
+                return type("Proc", (), {"returncode": 1})()
+            with mock.patch.object(ev, "_run", fake_run):
+                result, summary = ev._train_candidate(config, cycle_dir, root / "d.jsonl")
+            self.assertIsNone(result)
+            self.assertEqual(summary, {})
+
+    def test_evaluate_candidate_no_report_returns_none(self):
+        import sojourner.evolution as ev
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = self._config(root, eval_pool="data/task_pool.jsonl")
+            cycle_dir = root / "state" / "cycle_001"
+            def fake_run(cfg, cmd, log_path):
+                return type("Proc", (), {"returncode": 0})()
+            with mock.patch.object(ev, "_run", fake_run):
+                result = ev._evaluate_candidate(config, cycle_dir, root / "m")
+            self.assertIsNone(result)
+
+    def test_evaluate_candidate_reads_report(self):
+        import sojourner.evolution as ev
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = self._config(root)
+            cycle_dir = root / "state" / "cycle_001"
+            workdir = cycle_dir / "eval_runs" / "run_0"
+            def fake_run(cfg, cmd, log_path):
+                workdir.mkdir(parents=True, exist_ok=True)
+                (workdir / "report.json").write_text(
+                    json.dumps({"passed": 3, "completed": 3, "total": 5,
+                                "pass_rate": 0.6, "completion_rate": 0.6,
+                                "model": "candidate"}), encoding="utf-8")
+                return type("Proc", (), {"returncode": 0})()
+            with mock.patch.object(ev, "_run", fake_run):
+                result = ev._evaluate_candidate(config, cycle_dir, root / "m")
+            self.assertIsNotNone(result)
+            self.assertEqual(result["passed"], 3)
+            self.assertEqual(result["model"], "candidate")
+            self.assertIn("report", result)
+
+    def test_evaluate_candidate_includes_pool_flag(self):
+        import sojourner.evolution as ev
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = self._config(root, eval_pool="data/task_pool.jsonl")
+            cycle_dir = root / "state" / "cycle_001"
+            captured = []
+            def fake_run(cfg, cmd, log_path):
+                captured.append(cmd)
+                return type("Proc", (), {"returncode": 0})()
+            with mock.patch.object(ev, "_run", fake_run):
+                ev._evaluate_candidate(config, cycle_dir, root / "m")
+            self.assertIn("--pool", captured[0])
+
+    def test_measure_baseline_skips_when_best_exists(self):
+        import sojourner.evolution as ev
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = self._config(root)
+            state_dir = root / "state"
+            state = {"best": {"pass_rate": 0.5}, "best_model": "m"}
+            with mock.patch.object(ev, "_evaluate_candidate") as meval:
+                ev._measure_baseline(config, state_dir, state)
+            meval.assert_not_called()
+
+    def test_measure_baseline_skips_missing_model(self):
+        import sojourner.evolution as ev
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = self._config(root)
+            state_dir = root / "state"
+            state = {"best_model": "no_such_model"}
+            with mock.patch.object(ev, "_evaluate_candidate") as meval:
+                ev._measure_baseline(config, state_dir, state)
+            meval.assert_not_called()
+
+    def test_measure_baseline_records_metrics(self):
+        import sojourner.evolution as ev
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "checkpoints" / "m").mkdir(parents=True)
+            (root / "checkpoints" / "m" / "config.json").write_text("{}", encoding="utf-8")
+            config = self._config(root, best_model="checkpoints/m")
+            state_dir = root / "state"
+            state = {"best_model": "checkpoints/m"}
+            metrics = {"passed": 2, "completed": 2, "total": 4,
+                       "pass_rate": 0.5, "completion_rate": 0.5, "best_eval_loss": None}
+            with mock.patch.object(ev, "_evaluate_candidate", return_value=metrics):
+                ev._measure_baseline(config, state_dir, state)
+            self.assertEqual(state["best"]["passed"], 2)
+            self.assertEqual(state["baseline_model"], "checkpoints/m")
+
+
+    def test_rl_refine_adds_temperature_on_cpu(self):
+        import sojourner.evolution as ev
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = self._config(root, seed=7, device="cpu", grpo_steps=2)
+            cycle_dir = root / "state" / "cycle_001"
+            cycle_dir.mkdir(parents=True)
+            captured = []
+            def fake_run(cfg, cmd, log_path):
+                captured.append(cmd)
+                return type("Proc", (), {"returncode": 0})()
+            with mock.patch.object(ev, "_run", fake_run):
+                ev._rl_refine_candidate(config, cycle_dir, root / "m")
+            self.assertIn("--temperature", captured[0])
+            self.assertIn("0.0", captured[0])
+
+    def test_evolve_measures_baseline_when_requested(self):
+        import sojourner.evolution as ev
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "data").mkdir()
+            (root / "data" / "sft.jsonl").write_text(
+                json.dumps({"messages": [{"role": "user", "content": "x"}]}) + "\n",
+                encoding="utf-8")
+            config = self._config(root, cycles=0, eval_baseline=True, dry_run=False)
+            with mock.patch.object(ev, "_measure_baseline") as mbase:
+                ev.evolve(config)
+            mbase.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

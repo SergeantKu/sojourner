@@ -214,5 +214,93 @@ class SourceBundleTests(unittest.TestCase):
             self.assertFalse(downloads._source_stale(root, zip_path))
 
 
+class DownloadsBranchTests(unittest.TestCase):
+    def test_cache_dir_returns_default(self):
+        self.assertEqual(downloads._cache_dir(), downloads._CACHE_DIR)
+
+    def test_script_path_unknown_name_raises(self):
+        with self.assertRaises(KeyError):
+            downloads._script_path("not-a-real-script.sh")
+
+    def test_git_failure_returns_none(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # OSError during subprocess (e.g. git not installed) -> None
+            with mock.patch("subprocess.run", side_effect=OSError("no git")):
+                self.assertIsNone(downloads._git(root, "log"))
+            # non-zero return code -> None
+            with mock.patch("subprocess.run", return_value=type("P", (), {"returncode": 1, "stdout": b""})()):
+                self.assertIsNone(downloads._git(root, "log"))
+
+    def test_sync_zip_bundle_failure_returns_none(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".git").mkdir()  # pretend a checkout
+            # bundle create fails -> _sync_zip returns None
+            with mock.patch.object(downloads, "_git", return_value=None):
+                self.assertIsNone(downloads._sync_zip(root, Path(tmp) / "cache"))
+
+    def test_sync_zip_oserror_returns_none(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".git").mkdir()
+            head_path = root / ".git" / "HEAD"
+            head_path.write_text("ref: refs/heads/main\n", encoding="utf-8")
+            # bundle succeeds but writing the zip raises OSError
+            def fake_git(r, *args):
+                if args and args[0] == "bundle":
+                    return b"bundle-data"
+                if args and args[0] == "rev-parse":
+                    return b"abc123\n"
+                return b""
+            with mock.patch.object(downloads, "_git", side_effect=fake_git), \
+                 mock.patch.object(downloads.zipfile, "ZipFile", side_effect=OSError("disk full")):
+                self.assertIsNone(downloads._sync_zip(root, Path(tmp) / "cache"))
+
+    def test_lan_address_falls_back_and_empty(self):
+        from unittest import mock
+        # socket fails, gethostbyname fails -> ""
+        with mock.patch.object(downloads.socket, "socket", side_effect=OSError("no net")), \
+             mock.patch.object(downloads.socket, "gethostbyname", side_effect=OSError("no dns")):
+            self.assertEqual(downloads.lan_address(), "")
+        # socket fails, gethostbyname returns public IP -> "" (not private)
+        with mock.patch.object(downloads.socket, "socket", side_effect=OSError("no net")), \
+             mock.patch.object(downloads.socket, "gethostbyname", return_value="8.8.8.8"):
+            self.assertEqual(downloads.lan_address(), "")
+
+    def test_ensure_source_zip_rebuilds_when_stale(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = Path(tmp) / "cache"
+            cache.mkdir()
+            zip_path = cache / f"sojourner-{downloads.VERSION}-source.zip"
+            zip_path.write_bytes(b"old")
+            with mock.patch.object(downloads, "_source_stale", return_value=True), \
+                 mock.patch.object(downloads, "build_source_zip", return_value=zip_path) as mbuild:
+                result = downloads._ensure_source_zip(root, cache)
+            mbuild.assert_called_once()
+            self.assertEqual(result, zip_path)
+
+    def test_resolve_download_model_branch(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Build a fake model dir with the two required files.
+            name = "sojourner-1.5b-merged.zip"
+            mdir = root / downloads.MODEL_DIRS[name]
+            mdir.mkdir(parents=True)
+            (mdir / "config.json").write_text("{}", encoding="utf-8")
+            (mdir / "model.safetensors").write_bytes(b"weights")
+            ctype, resolved = downloads.resolve_download(name, root=root)
+            self.assertEqual(ctype, "application/zip")
+            directory, prefix = resolved
+            self.assertEqual(directory, mdir)
+            self.assertIn("sojourner-1.5b-merged", prefix)
+
+
 if __name__ == "__main__":
     unittest.main()

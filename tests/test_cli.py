@@ -152,6 +152,22 @@ class RunCommandTests(unittest.TestCase):
                              mode="full", max_steps=12, trace_dir=None, quiet=True)
             self.assertEqual(cli._cmd_run(args), 1)
 
+    def test_run_with_local_model_branch(self):
+        # The local-model branch imports LocalHFLLM inside _cmd_run; intercept it
+        # so no real weights are loaded.
+        with mock.patch("sojourner.local_hf.LocalHFLLM") as LocalHFLLM, \
+             mock.patch("sojourner.cli.Agent") as Agent, \
+             mock.patch("sojourner.cli.Policy"):
+            LocalHFLLM.return_value.model = "checkpoints/m"
+            Agent.return_value.run.return_value = mock.Mock(
+                success=True, steps=1, final="ok", trace_path="/t")
+            args = mock.Mock(workspace=".", local_model="checkpoints/m", base_url=None,
+                             api_key=None, model=None, max_new_tokens=256,
+                             samples=2, temperature=0.5, device="cpu",
+                             mode="ask", max_steps=12, trace_dir=None, quiet=True)
+            self.assertEqual(cli._cmd_run(args), 0)
+            LocalHFLLM.assert_called_once()
+
 
 class EvolveCommandTests(unittest.TestCase):
     def test_dry_run_evolve_returns_zero_when_entries_exist(self):
