@@ -238,8 +238,15 @@ class DownloadsBranchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / ".git").mkdir()  # pretend a checkout
-            # bundle create fails -> _sync_zip returns None
-            with mock.patch.object(downloads, "_git", return_value=None):
+            # rev-parse succeeds but bundle create fails -> _sync_zip returns None
+            # at the bundle step (not the earlier rev-parse step).
+            def fake_git(r, *args):
+                if args and args[0] == "rev-parse":
+                    return b"abc123\n"
+                if args and args[0] == "bundle":
+                    return None  # bundle creation fails
+                return b""
+            with mock.patch.object(downloads, "_git", side_effect=fake_git):
                 self.assertIsNone(downloads._sync_zip(root, Path(tmp) / "cache"))
 
     def test_sync_zip_oserror_returns_none(self):
@@ -259,6 +266,33 @@ class DownloadsBranchTests(unittest.TestCase):
             with mock.patch.object(downloads, "_git", side_effect=fake_git), \
                  mock.patch.object(downloads.zipfile, "ZipFile", side_effect=OSError("disk full")):
                 self.assertIsNone(downloads._sync_zip(root, Path(tmp) / "cache"))
+
+    def test_sync_zip_unlink_failure_is_ignored(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".git").mkdir()
+            def fake_git(r, *args):
+                if args and args[0] == "rev-parse":
+                    return b"abc123\n"
+                if args and args[0] == "bundle":
+                    # Actually write the bundle file so read_bytes() succeeds.
+                    Path(args[2]).write_bytes(b"bundle-data")
+                    return b"ok"
+                return b""
+            # The whole bundle is written successfully; only the cleanup unlink of
+            # the temp bundle file fails, which must be swallowed (not raised).
+            real_unlink = Path.unlink
+
+            def flaky_unlink(self, *a, **k):
+                if self.name.endswith(".bundle.tmp"):
+                    raise OSError("locked")
+                return real_unlink(self, *a, **k)
+
+            with mock.patch.object(downloads, "_git", side_effect=fake_git), \
+                 mock.patch.object(Path, "unlink", flaky_unlink):
+                result = downloads._sync_zip(root, Path(tmp) / "cache")
+            self.assertIsNotNone(result)
 
     def test_lan_address_falls_back_and_empty(self):
         from unittest import mock
@@ -300,6 +334,83 @@ class DownloadsBranchTests(unittest.TestCase):
             directory, prefix = resolved
             self.assertEqual(directory, mdir)
             self.assertIn("sojourner-1.5b-merged", prefix)
+
+    def test_resolve_download_source_zip_branch(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = Path(tmp) / "cache"
+            fake_zip = cache / "sojourner-0.1.0-source.zip"
+            with mock.patch.object(downloads, "_ensure_source_zip",
+                                   return_value=fake_zip) as mensure:
+                ctype, path = downloads.resolve_download(
+                    f"sojourner-{downloads.VERSION}-source.zip", root=root, cache_dir=cache)
+            mensure.assert_called_once_with(root, cache)
+            self.assertEqual(ctype, "application/zip")
+            self.assertEqual(path, fake_zip)
+
+    def test_lan_address_returns_private_ip(self):
+        from unittest import mock
+        # A socket that reports a private LAN address is returned verbatim.
+        fake_sock = mock.Mock()
+        fake_sock.getsockname.return_value = ("192.168.1.20", 0)
+        with mock.patch.object(downloads.socket, "socket", return_value=fake_sock):
+            self.assertEqual(downloads.lan_address(), "192.168.1.20")
+        fake_sock.close.assert_called_once()
+
+    def test_ensure_source_zip_returns_existing_when_fresh(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = Path(tmp) / "cache"
+            cache.mkdir()
+            zip_path = cache / f"sojourner-{downloads.VERSION}-source.zip"
+            zip_path.write_bytes(b"fresh")
+            # target exists and is not stale -> returned as-is, no rebuild.
+            with mock.patch.object(downloads, "_source_stale", return_value=False), \
+                 mock.patch.object(downloads, "build_source_zip") as mbuild:
+                result = downloads._ensure_source_zip(root, cache)
+            mbuild.assert_not_called()
+            self.assertEqual(result, zip_path)
+
+    def test_source_stale_skips_excluded_suffixes(self):
+        import os
+        import time
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "sojourner").mkdir()
+            # An excluded suffix file (.log) newer than the zip must NOT trigger stale.
+            (root / "sojourner" / "noise.log").write_text("x", encoding="utf-8")
+            zip_path = root / "sojourner-0.1.0-source.zip"
+            zip_path.write_bytes(b"dummy")
+            past = time.time() - 1000
+            os.utime(zip_path, (past, past))
+            self.assertFalse(downloads._source_stale(root, zip_path))
+
+    def test_source_stale_stat_oserror_is_skipped(self):
+        import os
+        import time
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "sojourner").mkdir()
+            src = root / "sojourner" / "agent.py"
+            src.write_text("x", encoding="utf-8")
+            zip_path = root / "sojourner-0.1.0-source.zip"
+            zip_path.write_bytes(b"dummy")
+            past = time.time() - 1000
+            os.utime(zip_path, (past, past))
+            # The source file's stat raises OSError (e.g. deleted mid-walk) ->
+            # treated as non-stale rather than crashing.
+            real_stat = Path.stat
+
+            def flaky_stat(self, *a, **k):
+                if self.name == "agent.py":
+                    raise OSError("gone")
+                return real_stat(self, *a, **k)
+
+            with mock.patch.object(Path, "stat", flaky_stat):
+                self.assertFalse(downloads._source_stale(root, zip_path))
 
 
 if __name__ == "__main__":
