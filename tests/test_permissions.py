@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -239,6 +240,68 @@ class ApprovalMemoryTests(unittest.TestCase):
         d2 = p.evaluate("write_file", args)
         self.assertEqual(d2.action, "allow")
         self.assertEqual(d2.layer, "remember")
+
+    def test_ask_tier_remembers_run_shell_approval(self):
+        # run_shell has its own branch (readonly allowlist + approval memory);
+        # a mutating-but-denylist-clean command is remembered after approval.
+        p = Policy(self.ws, "ask", remember=True)
+        args = {"command": "mv a.txt b.txt"}
+        d1 = p.evaluate("run_shell", args)
+        self.assertEqual(d1.action, "ask")
+        p.mark_approved("run_shell", args)
+        d2 = p.evaluate("run_shell", args)
+        self.assertEqual(d2.action, "allow")
+        self.assertEqual(d2.layer, "remember")
+
+    def test_unknown_tool_is_denied(self):
+        # A tool not in CAPABILITY_TIER and not read-only must be hard-denied,
+        # never silently allowed (default-deny for unknown capabilities).
+        p = Policy(self.ws, "full")
+        d = p.evaluate("nonexistent_tool", {})
+        self.assertEqual(d.action, "deny")
+        self.assertEqual(d.layer, "default")
+
+    def test_tier_denied_capability_is_blocked_even_in_full(self):
+        # Defensive branch: a capability mapped to TIER_DENIED must be blocked
+        # in every tier, even full. Patch the map to exercise it directly.
+        import sojourner.permissions as perms
+        with mock.patch.dict(perms.CAPABILITY_TIER, {"dangerous_tool": perms.TIER_DENIED}):
+            p = Policy(self.ws, "full")
+            d = p.evaluate("dangerous_tool", {})
+            self.assertEqual(d.action, "deny")
+            self.assertEqual(d.layer, "tier")
+            self.assertIn("disabled", d.reason)
+
+    def test_full_tier_full_capability_is_auto_approved(self):
+        # Defensive branch: a non-read-only capability whose required tier is
+        # TIER_FULL auto-approves under full (distinct from the TIER_ASK path).
+        import sojourner.permissions as perms
+        with mock.patch.dict(perms.CAPABILITY_TIER, {"harmless_tool": perms.TIER_FULL}):
+            p = Policy(self.ws, "full")
+            d = p.evaluate("harmless_tool", {})
+            self.assertEqual(d.action, "allow")
+            self.assertEqual(d.layer, "tier")
+
+    def test_full_tier_remembers_approved_ask_capability(self):
+        # Under full, an ASK-tier capability (write_file) that the user already
+        # approved this session is allowed via the "remember" layer (not the
+        # plain full-tier auto-approve), so the approval memory still records it.
+        p = Policy(self.ws, "full", remember=True)
+        args = {"path": "a.txt", "content": "x"}
+        p.mark_approved("write_file", args)
+        d = p.evaluate("write_file", args)
+        self.assertEqual(d.action, "allow")
+        self.assertEqual(d.layer, "remember")
+
+    def test_ask_tier_full_capability_is_auto_approved(self):
+        # The fallthrough at the end of evaluate(): under ask, a capability
+        # requiring only TIER_FULL (i.e. safe) is allowed without a prompt.
+        import sojourner.permissions as perms
+        with mock.patch.dict(perms.CAPABILITY_TIER, {"harmless_tool": perms.TIER_FULL}):
+            p = Policy(self.ws, "ask")
+            d = p.evaluate("harmless_tool", {})
+            self.assertEqual(d.action, "allow")
+            self.assertEqual(d.layer, "tier")
 
     def test_gui_unavailable_without_connector(self):
         ctx = ToolContext(self.ws, Policy(self.ws, "full"))

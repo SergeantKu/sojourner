@@ -35,6 +35,55 @@ class EvalCheckTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(eval_agent.run_checks(Path(tmp), []), [])
 
+    def test_cmd_timeout_is_reported_as_failure_not_crash(self):
+        # A command that exceeds its timeout must degrade to (False, "failed to
+        # run") instead of raising, so one slow check cannot abort a whole
+        # evolution cycle. `timeout=0` makes subprocess.run raise immediately.
+        from unittest import mock
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            with mock.patch("sojourner.checks.subprocess.run",
+                            side_effect=subprocess.TimeoutExpired("cmd", 0)):
+                results = eval_agent.run_checks(ws, [
+                    {"type": "cmd", "command": "sleep 100", "timeout": 0},
+                ])
+            self.assertEqual(len(results), 1)
+            ok, desc = results[0]
+            self.assertFalse(ok)
+            self.assertIn("failed to run", desc)
+
+    def test_cmd_launch_failure_is_reported_as_failure(self):
+        # A command that cannot even be launched (e.g. a nonexistent binary
+        # raising OSError) must also degrade to a failure result.
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            with mock.patch("sojourner.checks.subprocess.run",
+                            side_effect=OSError("no such file")):
+                results = eval_agent.run_checks(ws, [
+                    {"type": "cmd", "command": "definitely-not-a-real-binary"},
+                ])
+            ok, desc = results[0]
+            self.assertFalse(ok)
+            self.assertIn("failed to run", desc)
+
+    def test_cmd_timeout_flag_is_respected(self):
+        # A genuinely long-running command with a tiny timeout is killed and
+        # reported as failed (exercises the real subprocess path, not a mock).
+        import sys
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            # python -c "import time; time.sleep(5)" with timeout=1
+            results = eval_agent.run_checks(ws, [
+                {"type": "cmd",
+                 "command": f'"{sys.executable}" -c "import time; time.sleep(5)"',
+                 "timeout": 1},
+            ])
+            ok, desc = results[0]
+            self.assertFalse(ok)
+            self.assertIn("failed to run", desc)
+
     def test_all_pass_requires_at_least_one_passing_check(self):
         self.assertFalse(all_pass([]))  # empty is not "all passed"
         self.assertTrue(all_pass([(True, "a")]))
