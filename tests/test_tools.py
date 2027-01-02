@@ -104,6 +104,90 @@ class ToolTests(unittest.TestCase):
         self.assertIn("DENIED [sandbox]", result.output)
         self.assertFalse((Path(self._tmp.name) / "outside.txt").exists())
 
+    def test_read_empty_file(self):
+        (self.ws / "empty.txt").write_text("", encoding="utf-8")
+        result = execute("read_file", {"path": "empty.txt"}, self.ctx)
+        self.assertTrue(result.ok)
+        self.assertIn("(empty file)", result.output)
+
+    def test_read_invalid_range(self):
+        (self.ws / "a.txt").write_text("one\ntwo\n", encoding="utf-8")
+        result = execute("read_file", {"path": "a.txt", "start_line": 5, "end_line": 3}, self.ctx)
+        self.assertFalse(result.ok)
+        self.assertIn("invalid range", result.output)
+
+    def test_read_range_clamps_to_file_end(self):
+        (self.ws / "a.txt").write_text("one\ntwo\nthree\n", encoding="utf-8")
+        result = execute("read_file", {"path": "a.txt", "start_line": 2, "end_line": 999}, self.ctx)
+        self.assertTrue(result.ok)
+        self.assertIn("three", result.output)
+
+    def test_edit_multiple_hits_requires_replace_all(self):
+        (self.ws / "a.txt").write_text("x x x", encoding="utf-8")
+        result = execute("edit_file", {"path": "a.txt", "old": "x", "new": "y"}, self.ctx)
+        self.assertFalse(result.ok)
+        self.assertIn("matches 3 times", result.output)
+        # file unchanged
+        self.assertEqual((self.ws / "a.txt").read_text(encoding="utf-8"), "x x x")
+
+        result = execute("edit_file", {"path": "a.txt", "old": "x", "new": "y", "replace_all": True}, self.ctx)
+        self.assertTrue(result.ok)
+        self.assertEqual((self.ws / "a.txt").read_text(encoding="utf-8"), "y y y")
+
+    def test_list_dir_empty(self):
+        result = execute("list_dir", {"path": "."}, self.ctx)
+        self.assertTrue(result.ok)
+        self.assertIn("(empty directory)", result.output)
+
+    def test_list_dir_missing(self):
+        result = execute("list_dir", {"path": "nope"}, self.ctx)
+        self.assertFalse(result.ok)
+        self.assertIn("not a directory", result.output)
+
+    def test_run_shell_oserror_is_caught(self):
+        from unittest import mock
+        with mock.patch("sojourner.tools.subprocess.run", side_effect=OSError("cannot exec")):
+            result = execute("run_shell", {"command": "nonexistent-binary"}, self.ctx)
+        self.assertFalse(result.ok)
+        self.assertIn("failed to start command", result.output)
+
+    def test_execute_invalid_arguments_returns_typed_error(self):
+        # read_file missing required path -> handler raises TypeError -> caught
+        result = execute("read_file", {}, self.ctx)
+        self.assertFalse(result.ok)
+        self.assertIn("invalid arguments", result.output)
+
+
+class GuiDelegateTests(unittest.TestCase):
+    """GUI/browser tools must degrade honestly when no connector is wired."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.ws = Path(self._tmp.name) / "ws"
+        self.ws.mkdir()
+        self.ctx = ToolContext(self.ws, Policy(self.ws, "full"))
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_browser_unavailable_without_delegate(self):
+        result = execute("browser_open", {"url": "https://example.com"}, self.ctx)
+        self.assertFalse(result.ok)
+        self.assertIn("not enabled", result.output)
+
+    def test_gui_delegate_returns_result_when_wired(self):
+        self.ctx.gui = lambda verb, args: __import__("sojourner.tools", fromlist=["ToolResult"]).ToolResult(True, f"did {verb}")
+        result = execute("computer_click", {"x": 10, "y": 20}, self.ctx)
+        self.assertTrue(result.ok)
+        self.assertIn("did computer_click", result.output)
+
+    def test_gui_delegate_exception_is_caught(self):
+        self.ctx.gui = lambda verb, args: (_ for _ in ()).throw(RuntimeError("driver crash"))
+        result = execute("browser_screenshot", {}, self.ctx)
+        self.assertFalse(result.ok)
+        self.assertIn("browser_screenshot failed", result.output)
+        self.assertIn("RuntimeError", result.output)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -195,5 +195,66 @@ class EvolveCommandTests(unittest.TestCase):
             self.assertEqual(cli._cmd_evolve(args), 1)
 
 
+class ServeCommandTests(unittest.TestCase):
+    def test_missing_local_model_reports_and_returns_one(self):
+        # A nonexistent checkpoint must be rejected before touching torch/model.
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "no-model"
+            args = mock.Mock(local_model=str(missing), max_new_tokens=512,
+                             samples=1, temperature=0.7, device="cuda",
+                             model_name="m", host="127.0.0.1", port=8765, api_key=None)
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(cli._cmd_serve(args), 1)
+
+    def test_serve_rejects_model_without_config_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # directory exists but has no config.json -> still "not found"
+            empty = Path(tmp) / "model"
+            empty.mkdir()
+            args = mock.Mock(local_model=str(empty), max_new_tokens=512,
+                             samples=1, temperature=0.7, device="cuda",
+                             model_name="m", host="127.0.0.1", port=8765, api_key=None)
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(cli._cmd_serve(args), 1)
+
+
+class WebCommandTests(unittest.TestCase):
+    def test_web_uses_port_env_and_binds(self):
+        fake_httpd = mock.Mock()
+        fake_httpd.server_address = ("127.0.0.1", 9999)
+        with mock.patch.dict("os.environ", {"PORT": "9000"}, clear=False), \
+             mock.patch("sojourner.web.server.build_server", return_value=fake_httpd):
+            args = mock.Mock(port=None, host=None, open=False)
+            # serve_forever raises KeyboardInterrupt -> _cmd_web returns 0 cleanly
+            fake_httpd.serve_forever.side_effect = KeyboardInterrupt
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(cli._cmd_web(args), 0)
+            fake_httpd.server_close.assert_called_once()
+
+    def test_web_explicit_port_overrides_env(self):
+        fake_httpd = mock.Mock()
+        fake_httpd.server_address = ("127.0.0.1", 7000)
+        with mock.patch.dict("os.environ", {"PORT": "9000"}, clear=False), \
+             mock.patch("sojourner.web.server.build_server", return_value=fake_httpd) as bs:
+            args = mock.Mock(port=7000, host=None, open=False)
+            fake_httpd.serve_forever.side_effect = KeyboardInterrupt
+            with redirect_stdout(io.StringIO()):
+                cli._cmd_web(args)
+            self.assertEqual(bs.call_args[1]["port"], 7000)
+
+
+class MainDispatchTests(unittest.TestCase):
+    def test_main_dispatches_to_selected_command(self):
+        with mock.patch.object(cli, "build_parser") as bp:
+            args = mock.Mock(func=mock.Mock(return_value=7))
+            bp.return_value.parse_args.return_value = args
+            self.assertEqual(cli.main(["export", "x", "-o", "y"]), 7)
+            args.func.assert_called_once_with(args)
+
+    def test_interactive_approval_keyboard_interrupt_denies(self):
+        with mock.patch("builtins.input", side_effect=KeyboardInterrupt):
+            self.assertFalse(cli._interactive_approval("do it?"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
