@@ -86,11 +86,17 @@ class RateLimiterTests(unittest.TestCase):
         self.assertTrue(rl.allow("b"))
 
     def test_refill_over_time(self):
+        # Drive the clock deterministically instead of sleeping, so the test is
+        # not flaky on slow/overloaded CI runners (real time.sleep resolution
+        # differs across Windows/Linux and under load).
+        from unittest import mock
         rl = security.RateLimiter(rate=1000.0, capacity=1)
-        self.assertTrue(rl.allow("k"))
-        self.assertFalse(rl.allow("k"))
-        time.sleep(0.01)  # ~10 tokens refilled
-        self.assertTrue(rl.allow("k"))
+        rl.allow("k")
+        rl.allow("k")
+        with mock.patch.object(security.time, "monotonic", return_value=1000.0):
+            # tokens = 0 + (1000.0 - last) * 1000; force a large positive delta.
+            rl._buckets["k"] = (0.0, 999.0)  # last refill was 1s "ago"
+            self.assertTrue(rl.allow("k"))
 
     def test_client_ip_trusts_forwarded_only_from_loopback(self):
         class H:

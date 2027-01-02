@@ -74,7 +74,9 @@ class InferenceLockTests(unittest.TestCase):
         # The constructor stores a lock without needing torch (verified by source):
         # ensure the attribute name the serialize path depends on is stable.
         llm = self._bare()
-        self.assertIsInstance(llm._infer_lock, threading.Lock)
+        # threading.Lock is a factory function on Python < 3.12 (a real class
+        # from 3.12+), so compare against the type of a live lock for portability.
+        self.assertIsInstance(llm._infer_lock, type(threading.Lock()))
 
 
 class CandidateSelectionTests(unittest.TestCase):
