@@ -35,15 +35,30 @@ class SynthesisTests(unittest.TestCase):
 
     def test_builder_weighting_and_curriculum(self):
         from collections import Counter
+        all_builders = {"cli", "unittest", "data", "sort_filter",
+                        "str_format", "edit_fix", "json_csv"}
         specs = generate_specs(7, 120)
-        self.assertEqual({s.builder for s in specs}, {"cli", "unittest", "data"})
+        self.assertEqual({s.builder for s in specs}, all_builders)
         weighted = generate_specs(7, 30, weights={"cli": 9, "unittest": 1, "data": 1})
         counts = Counter(s.builder for s in weighted)
+        self.assertEqual({s.builder for s in weighted}, {"cli", "unittest", "data"})
         self.assertGreater(counts["cli"], counts["unittest"] + counts["data"])
         self.assertEqual({s.builder for s in generate_specs(7, 5, weights={"data": 1})}, {"data"})
         # zero / missing weights fall back to the uniform mix
         self.assertEqual({s.builder for s in generate_specs(7, 120, weights={})},
-                         {"cli", "unittest", "data"})
+                         all_builders)
+
+    def test_each_builder_verifies_independently(self):
+        # Every generator family must produce tasks that verify on their own,
+        # so a newly added builder cannot silently regress the synthesis loop.
+        from sojourner.evolution import _BUILDER_NAMES
+        for name in _BUILDER_NAMES:
+            specs = generate_specs(11, 3, weights={name: 1})
+            self.assertEqual({s.builder for s in specs}, {name})
+            with tempfile.TemporaryDirectory() as tmp:
+                records, reports = verify_specs(specs, Path(tmp) / "synth")
+                self.assertEqual(len(records), 3, f"builder {name} failed to verify")
+                self.assertTrue(all(r["passed"] for r in reports), name)
 
     def test_curriculum_reads_recent_history(self):
         with tempfile.TemporaryDirectory() as tmp:

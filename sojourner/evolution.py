@@ -145,7 +145,150 @@ def _data_spec(rng: random.Random, tag: str) -> TaskSpec:
         ])
 
 
-_BUILDERS = (_cli_spec, _unittest_spec, _data_spec)
+def _sort_filter_spec(rng: random.Random, tag: str) -> TaskSpec:
+    """Sorting / filtering over a generated list; verifies via exact stdout."""
+    stem = f"sort_{tag}"
+    numbers = [rng.randint(-20, 20) for _ in range(rng.randint(5, 9))]
+    threshold = rng.randint(-10, 10)
+    # deterministic oracle: filter evens, then sort ascending
+    evens = sorted(n for n in numbers if n % 2 == 0)
+    expected = ",".join(str(n) for n in evens)
+    code = ("import sys\n\n"
+            "def filter_sort(values, threshold):\n"
+            "    return sorted(n for n in values if n > threshold)\n\n"
+            "if __name__ == '__main__':\n"
+            "    nums = [int(x) for x in sys.argv[1].split(',')]\n"
+            "    print(','.join(str(n) for n in filter_sort(nums, int(sys.argv[2]))))\n")
+    filtered = sorted(n for n in numbers if n > threshold)
+    expected = ",".join(str(n) for n in filtered)
+    data = ",".join(str(n) for n in numbers)
+    task = (f"Create {stem}.py with filter_sort(values, threshold) that returns the values "
+            f"greater than {threshold} sorted ascending. Read a comma-separated list and the "
+            f"threshold from argv, print the result as comma-separated values. "
+            f"Run it on '{data}' with threshold {threshold}.")
+    return TaskSpec(
+        id=f"sort_{tag}", task=task,
+        checks=[_file_check(f"{stem}.py"),
+                _cmd_check(f"python {stem}.py {data} {threshold}", expected)],
+        actions=[
+            [("list_dir", {"path": "."})],
+            [("write_file", {"path": f"{stem}.py", "content": code})],
+            [("run_shell", {"command": f"python {stem}.py {data} {threshold}"})],
+            [("finish", {"summary": f"Created {stem}.py; filtered+sorting verified."})],
+        ])
+
+
+def _str_format_spec(rng: random.Random, tag: str) -> TaskSpec:
+    """String transformation / formatting; verifies via exact stdout."""
+    stem = f"str_{tag}"
+    word = rng.choice(["hello", "world", "sojourner", "python", "coding", "agent"])
+    mode = rng.choice(["upper", "reverse", "title", "repeat"])
+    n = rng.randint(2, 4)
+    if mode == "upper":
+        expected = word.upper()
+        func = "return text.upper()"
+        argv = "sys.argv[1]"
+        call = word
+        desc = "uppercase"
+    elif mode == "reverse":
+        expected = word[::-1]
+        func = "return text[::-1]"
+        argv = "sys.argv[1]"
+        call = word
+        desc = "reversed"
+    elif mode == "title":
+        expected = word.title()
+        func = "return text.title()"
+        argv = "sys.argv[1]"
+        call = word
+        desc = "title-case"
+    else:  # repeat
+        expected = word * n
+        func = "return text * count"
+        argv = "sys.argv[1], int(sys.argv[2])"
+        call = f"{word} {n}"
+        desc = f"repeated {n} times"
+    code = (f"import sys\n\n"
+            f"def transform(text{', count' if mode == 'repeat' else ''}):\n"
+            f"    {func}\n\n"
+            f"if __name__ == '__main__':\n"
+            f"    print(transform({argv}))\n")
+    task = (f"Create {stem}.py with transform that returns the {desc} form, "
+            f"then run it with '{call}'.")
+    return TaskSpec(
+        id=f"str_{tag}", task=task,
+        checks=[_file_check(f"{stem}.py"),
+                _cmd_check(f"python {stem}.py {call}", expected)],
+        actions=[
+            [("list_dir", {"path": "."})],
+            [("write_file", {"path": f"{stem}.py", "content": code})],
+            [("run_shell", {"command": f"python {stem}.py {call}"})],
+            [("finish", {"summary": f"Created {stem}.py; transform verified."})],
+        ])
+
+
+def _edit_fix_spec(rng: random.Random, tag: str) -> TaskSpec:
+    """Fix a pre-seeded broken file: read, edit, verify (exercises edit_file)."""
+    stem = f"fix_{tag}"
+    target = rng.randint(2, 9)
+    # seed a *wrong* transform function that the model must fix
+    broken = (f"def transform(n):\n    return n * {target}  # BUG: missing offset\n")
+    fixed = (f"def transform(n):\n    return n * {target} + {target}\n")
+    arg = rng.randint(1, 15)
+    expected = arg * target + target
+    task = (f"{stem}.py already exists but its transform(n) is buggy: it returns n * {target} "
+            f"instead of n * {target} + {target}. Read it, fix the bug with edit_file, then run "
+            f"python -c \"from {stem} import transform; print(transform({arg}))\" and finish.")
+    return TaskSpec(
+        id=f"fix_{tag}", task=task,
+        checks=[_file_check(f"{stem}.py"),
+                _cmd_check(f"python -c \"from {stem} import transform; print(transform({arg}))\"",
+                           str(expected))],
+        actions=[
+            [("list_dir", {"path": "."})],
+            [("write_file", {"path": f"{stem}.py", "content": broken})],
+            [("read_file", {"path": f"{stem}.py"})],
+            [("edit_file", {"path": f"{stem}.py", "old": f"return n * {target}  # BUG: missing offset",
+                            "new": f"return n * {target} + {target}"})],
+            [("run_shell", {"command": f"python -c \"from {stem} import transform; print(transform({arg}))\""})],
+            [("finish", {"summary": f"Fixed {stem}.py; transform({arg}) == {expected}."})],
+        ])
+
+
+def _json_csv_spec(rng: random.Random, tag: str) -> TaskSpec:
+    """JSON <-> CSV conversion; verifies via exact stdout of a round-trip."""
+    stem = f"conv_{tag}"
+    n = rng.randint(3, 5)
+    rows = [{"id": i, "name": f"item{i}", "score": rng.randint(0, 100)} for i in range(n)]
+    import json as _json
+    expected = ",".join(f"{r['id']}:{r['score']}" for r in rows)
+    code = ("import csv, json, sys\n\n"
+            "def csv_to_json(path):\n"
+            "    with open(path, encoding='utf-8') as f:\n"
+            "        return list(csv.DictReader(f))\n\n"
+            "if __name__ == '__main__':\n"
+            "    rows = csv_to_json(sys.argv[1])\n"
+            "    print(','.join(f\"{r['id']}:{r['score']}\" for r in rows))\n")
+    csv_text = "id,name,score\n" + "\n".join(f"{r['id']},{r['name']},{r['score']}" for r in rows) + "\n"
+    data_name = f"{stem}.csv"
+    task = (f"Create {data_name} with a CSV of id,name,score rows, and {stem}.py with "
+            f"csv_to_json(path) that reads the CSV and prints 'id:score' pairs joined by commas. "
+            f"Run python {stem}.py {data_name}.")
+    return TaskSpec(
+        id=f"conv_{tag}", task=task,
+        checks=[_file_check(f"{stem}.py"), _file_check(data_name),
+                _cmd_check(f"python {stem}.py {data_name}", expected)],
+        actions=[
+            [("list_dir", {"path": "."})],
+            [("write_file", {"path": data_name, "content": csv_text}),
+             ("write_file", {"path": f"{stem}.py", "content": code})],
+            [("run_shell", {"command": f"python {stem}.py {data_name}"})],
+            [("finish", {"summary": f"Wrote {data_name} and {stem}.py; conversion verified."})],
+        ])
+
+
+_BUILDERS = (_cli_spec, _unittest_spec, _data_spec,
+             _sort_filter_spec, _str_format_spec, _edit_fix_spec, _json_csv_spec)
 _BUILDER_NAMES = tuple(b.__name__.lstrip("_").removesuffix("_spec") for b in _BUILDERS)
 
 

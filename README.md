@@ -21,7 +21,7 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 | 项目状态 | |
 | --- | --- |
 | 在线站点 | **https://sojourner-ai.com**（Cloudflare Tunnel，已上线） |
-| 离线单测 | 230 项，全部通过（无需 API / GPU） |
+| 离线单测 | 231 项，全部通过（无需 API / GPU） |
 | 作者 | Shaojun Gu |
 | 许可证 | MIT（代码、SFT 数据、适配器权重） |
 | 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，84 步 / 16.8 分钟 |
@@ -130,7 +130,7 @@ sojourner/
 ├── scripts/
 │   └── publish_github.py # 一键创建公开 GitHub 仓库并推送（需自己的 token）
 ├── evolution/           # 自进化状态、逐轮历史与产物（git 忽略）
-├── tests/                # 230 项离线单测（脚本化假模型，无需 API / GPU）
+├── tests/                # 231 项离线单测（脚本化假模型，无需 API / GPU）
 ├── MODEL_CARD.md         # Sojourner-1.5B 模型卡
 ├── CONTRIBUTING.md       # 贡献指南
 ├── pyproject.toml        # 可安装包定义（core 零依赖，train 为可选依赖组）
@@ -343,7 +343,7 @@ python train/self_play.py --local-model checkpoints/sojourner-lora-merged \
 
 | 步骤 | 做什么 | 由谁判定 |
 | --- | --- | --- |
-| 1 合成 | 按 `--seed` 确定性生成参数化任务（CLI 脚本 / unittest 模块 / 数据文件 + 脚本三类） | 无模型参与 |
+| 1 合成 | 按 `--seed` 确定性生成参数化任务（CLI 脚本 / unittest 模块 / 数据文件 + 脚本 / 排序过滤 / 字符串格式化 / 修复坏代码 / JSON↔CSV 转换七类） | 无模型参与 |
 | 2 验证 | 把「标准答案」的工具调用序列通过真实工具执行器回放，再跑文件存在 + 命令退出码/关键字检查 | 可执行环境 |
 | 3 累积 | 只有验证通过的轨迹按 transcript 哈希去重后追加到 `data/auto_sft.jsonl` | 环境 |
 | 4 训练 | 合并 `data/sft.jsonl` + 自动数据 → LoRA SFT → 合并候选权重 | 本机 GPU |
