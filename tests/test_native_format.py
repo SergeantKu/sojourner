@@ -108,6 +108,17 @@ class NativeFormatTests(unittest.TestCase):
         self.assertEqual(content, "你好")
         self.assertEqual(calls, [])
 
+    def test_parse_does_not_eat_real_fullwidth_bar_content(self):
+        # A real answer may legitimately contain a fullwidth-bar less-than
+        # followed by a greater-than (e.g. "x <｜3 > 2" or "a <｜ b 且 c > d").
+        # The role-artifact cleaner must NOT treat that as a leaked template
+        # marker and silently delete the prose.
+        content, calls = parse_assistant_text("a <\uff5c b \u4e14 c > d")
+        self.assertEqual(content, "a <\uff5c b \u4e14 c > d")
+        self.assertEqual(calls, [])
+        content2, _ = parse_assistant_text("\u4ee3\u7801: x <\uff5c3 > 2")
+        self.assertEqual(content2, "\u4ee3\u7801: x <\uff5c3 > 2")
+
     def test_round_trip_render_then_parse(self):
         messages = [
             {"role": "system", "content": "sys"},

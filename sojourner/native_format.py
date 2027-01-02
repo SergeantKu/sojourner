@@ -38,9 +38,12 @@ _CALL_RE = re.compile(
 )
 
 # Imitated chat-template role markers (fullwidth-bar angle tokens) that leak
-# into generated text; only well-formed ones are stripped so real content
-# (which never contains these tokens) is never eaten by a malformed artifact.
-_ROLE_ARTIFACT_RE = re.compile(r"<\uff5c[^<>]{0,48}?>")
+# into generated text. The token body is restricted to the characters that
+# actually appear in template markers (letters, digits, underscore, the bar
+# and the ▁ word-boundary char). The old `[^<>]` body wrongly matched real
+# prose like "a <｜ b 且 c > d" (a fullwidth-bar less-than followed by a real
+# greater-than) and silently deleted it, corrupting the answer.
+_ROLE_ARTIFACT_RE = re.compile(r"<\uff5c[A-Za-z0-9_\u2581\uff5c]{0,48}?>")
 
 
 def render_segments(messages: list[dict]) -> list[tuple[str, bool]]:
