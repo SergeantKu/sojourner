@@ -58,6 +58,19 @@ _METADATA_HOSTS = frozenset((
     "100.100.100.200",     # Alibaba Cloud metadata
 ))
 
+# Hostnames that are not literal IPs but still resolve to the loopback/private
+# machine.  ``ipaddress`` cannot see through these, but ``urlopen`` resolves them
+# with the OS resolver, so a literal loopback check alone lets them through as
+# an SSRF pivot.  Blocking the well-known names closes the common case; see the
+# note in :func:`is_public_host` on DNS-rebinding wildcards (which are NOT
+# resolved here and remain an honest, documented gap).
+_LOCAL_HOSTNAMES = frozenset((
+    "localhost",
+    "localhost.localdomain",
+    "ip6-localhost",
+    "ip6-loopback",
+))
+
 # Domains that are always safe to fetch server-side (search providers).
 _ALLOWED_HOSTS = frozenset((
     "www.bing.com",
@@ -80,7 +93,7 @@ def is_public_host(host: str) -> bool:
     host = (host or "").strip().strip("[]").rstrip(".").lower()
     if not host:
         return False
-    if host in _METADATA_HOSTS:
+    if host in _METADATA_HOSTS or host in _LOCAL_HOSTNAMES:
         return False
 
     # Literal IP: check against the blocked ranges directly.
@@ -88,6 +101,14 @@ def is_public_host(host: str) -> bool:
         ip = ipaddress.ip_address(host)
     except ValueError:
         # Hostname: not a literal internal address, so allow it here.
+        #
+        # Honest gap: DNS-rebinding wildcards like ``*.nip.io`` / ``*.sslip.io``
+        # / ``localtest.me`` resolve to arbitrary internal IPs at lookup time and
+        # are NOT caught here, because this function deliberately does not do a
+        # DNS resolution (that would add network I/O, a DNS-hijack surface, and
+        # TOCTOU races). A public deployment that accepts an attacker-supplied
+        # ``api_base`` should additionally resolve-and-check the target IP at
+        # request time, or restrict the custom backend entirely.
         return True
 
     return not any(ip in net for net in _BLOCKED_NETS)
@@ -104,7 +125,7 @@ def safe_url(url: str, *, allow_private: bool = False) -> bool:
     parsed = urllib.parse.urlparse(url or "")
     if parsed.scheme not in ("http", "https"):
         return False
-    host = parsed.hostname
+    host = (parsed.hostname or "").strip("[]").rstrip(".").lower()
     if not host:
         return False
     if host in _METADATA_HOSTS:
@@ -113,13 +134,18 @@ def safe_url(url: str, *, allow_private: bool = False) -> bool:
         # Local/user-configured: permit loopback/private and any hostname
         # (which may be an internal name or a not-yet-resolving domain), but
         # still refuse metadata hosts (already checked) and obviously-bad IPs.
+        # ``localhost`` is legitimate here — the operator is configuring their
+        # own machine as the backend.
         try:
-            ip = ipaddress.ip_address(host.strip("[]"))
+            ip = ipaddress.ip_address(host)
         except ValueError:
             return True  # hostname: trusted, the operator configured it
         return not (ip in ipaddress.ip_network("169.254.0.0/16")
                     or ip in ipaddress.ip_network("0.0.0.0/8")
                     or ip in ipaddress.ip_network("255.255.255.255/32"))
+    # Strict remote path: reject the loopback aliases that ipaddress cannot see.
+    if host in _LOCAL_HOSTNAMES:
+        return False
     if host in _ALLOWED_HOSTS:
         return True
     return is_public_host(host)

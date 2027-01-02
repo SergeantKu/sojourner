@@ -37,11 +37,20 @@ class IsPublicHostTests(unittest.TestCase):
             self.assertFalse(security.is_public_host(host), host)
 
     def test_regular_hostnames_allowed(self):
-        # Hostnames are not resolved here (the sandbox rewrites DNS); they are
-        # allowed as long as they are not a literal internal IP or metadata name.
+        # Hostnames are not resolved here (no DNS I/O in the guard); they are
+        # allowed as long as they are not a literal internal IP, a metadata name,
+        # or a known loopback alias.
         for host in ("example.com", "api.example.com", "sojourner-ai.com",
                      "www.bing.com", "zh.wikipedia.org"):
             self.assertTrue(security.is_public_host(host), host)
+
+    def test_loopback_hostnames_blocked(self):
+        # localhost and its aliases are not literal IPs, so ipaddress cannot see
+        # them — but urlopen resolves them to the loopback machine. They must be
+        # rejected to close the SSRF-by-hostname pivot.
+        for host in ("localhost", "localhost.localdomain", "ip6-localhost",
+                     "ip6-loopback"):
+            self.assertFalse(security.is_public_host(host), host)
 
 
 class SafeUrlTests(unittest.TestCase):
@@ -73,6 +82,17 @@ class SafeUrlTests(unittest.TestCase):
         self.assertTrue(security.safe_url("https://example.com/a"))
         self.assertTrue(security.safe_url("https://www.bing.com/search?q=x"))
         self.assertTrue(security.safe_url("https://8.8.8.8/"))
+
+    def test_loopback_hostname_rejected_for_remote(self):
+        # localhost resolves to 127.0.0.1 via the OS resolver but is not a
+        # literal IP, so the strict (non-allow_private) path must block it.
+        self.assertFalse(security.safe_url("http://localhost/"))
+        self.assertFalse(security.safe_url("http://localhost.localdomain/x"))
+
+    def test_loopback_hostname_allowed_for_local_backend(self):
+        # The operator pointing the UI at their own machine uses localhost; the
+        # allow_private (local) path must keep accepting it.
+        self.assertTrue(security.safe_url("http://localhost:8765/v1", allow_private=True))
 
 
 class RateLimiterTests(unittest.TestCase):
