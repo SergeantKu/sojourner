@@ -1012,6 +1012,118 @@ class ChatModesTests(unittest.TestCase):
             finally:
                 httpd.shutdown(); httpd.server_close(); thread.join(timeout=3)
 
+    def test_system_prompt_prepended_to_upstream(self):
+        captured = {}
+        def fake_upstream(base_url, api_key, payload):
+            captured["payload"] = payload
+            return self.FakeResp(json.dumps(
+                {"choices": [{"message": {"content": "ok"}}]}).encode())
+        with self.mock.patch.object(server, "_upstream_call", fake_upstream):
+            list(server.iter_chat_chunks(
+                {"messages": [{"role": "user", "content": "hi"}],
+                 "backend": "custom", "api_base": "http://127.0.0.1:9/v1",
+                 "settings": {"system_prompt": "你是一个助手"}}))
+        msgs = captured["payload"]["messages"]
+        self.assertEqual(msgs[0]["role"], "system")
+        self.assertEqual(msgs[0]["content"], "你是一个助手")
+
+    def test_local_backend_selects_prompt_and_forces_json(self):
+        captured = {}
+        def fake_upstream(base_url, api_key, payload):
+            captured["payload"] = payload
+            return self.FakeResp(json.dumps(
+                {"choices": [{"message": {"content": "ok"}}]}).encode())
+        # tools enabled -> training system prompt
+        with self.mock.patch.object(server, "_upstream_call", fake_upstream):
+            list(server.iter_chat_chunks(
+                {"messages": [{"role": "user", "content": "hi"}],
+                 "backend": "local",
+                 "settings": {"tools": [{"type": "function", "function": {"name": "f"}}]}}))
+        self.assertEqual(captured["payload"]["messages"][0]["content"],
+                         server.TRAINING_SYSTEM_PROMPT)
+        self.assertIs(captured["payload"]["stream"], False)
+        self.assertEqual(captured["payload"]["tools"],
+                         [{"type": "function", "function": {"name": "f"}}])
+        # no tools -> chat system prompt
+        with self.mock.patch.object(server, "_upstream_call", fake_upstream):
+            list(server.iter_chat_chunks(
+                {"messages": [{"role": "user", "content": "hi"}],
+                 "backend": "local"}))
+        self.assertEqual(captured["payload"]["messages"][0]["content"],
+                         server.CHAT_SYSTEM_PROMPT)
+
+    def test_top_p_forwarded_to_upstream(self):
+        captured = {}
+        def fake_upstream(base_url, api_key, payload):
+            captured["payload"] = payload
+            return self.FakeResp(json.dumps(
+                {"choices": [{"message": {"content": "ok"}}]}).encode())
+        with self.mock.patch.object(server, "_upstream_call", fake_upstream):
+            list(server.iter_chat_chunks(
+                {"messages": [{"role": "user", "content": "hi"}],
+                 "backend": "custom", "api_base": "http://127.0.0.1:9/v1",
+                 "settings": {"top_p": 0.5}}))
+        self.assertEqual(captured["payload"]["top_p"], 0.5)
+
+    def test_upstream_http_error_yields_error_chunk(self):
+        def fake_upstream(base_url, api_key, payload):
+            raise urllib.error.HTTPError("http://u", 502, "Bad Gateway", {},
+                                         io.BytesIO(b"upstream exploded"))
+        with self.mock.patch.object(server, "_upstream_call", fake_upstream):
+            chunks = list(server.iter_chat_chunks(
+                {"messages": [{"role": "user", "content": "hi"}],
+                 "backend": "custom", "api_base": "http://127.0.0.1:9/v1"}))
+        err = chunks[-1]["error"]
+        self.assertIn("502", err["message"])
+        self.assertIn("upstream exploded", err["message"])
+
+    def test_upstream_connection_error_yields_error_chunk(self):
+        def fake_upstream(base_url, api_key, payload):
+            raise OSError("connection refused")
+        with self.mock.patch.object(server, "_upstream_call", fake_upstream):
+            chunks = list(server.iter_chat_chunks(
+                {"messages": [{"role": "user", "content": "hi"}],
+                 "backend": "custom", "api_base": "http://127.0.0.1:9/v1"}))
+        self.assertIn("无法连接后端", chunks[-1]["error"]["message"])
+
+    def test_sse_upstream_stream_is_parsed(self):
+        raw = ("data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n\n"
+               "data: {\"choices\":[{\"delta\":{\"content\":\"世界\"}}]}\n\n"
+               "data: [DONE]\n\n").encode()
+        class SSEResp(io.BytesIO):
+            headers = {"Content-Type": "text/event-stream"}
+        def fake_upstream(base_url, api_key, payload):
+            return SSEResp(raw)
+        with self.mock.patch.object(server, "_upstream_call", fake_upstream):
+            chunks = list(server.iter_chat_chunks(
+                {"messages": [{"role": "user", "content": "hi"}],
+                 "backend": "custom", "api_base": "http://127.0.0.1:9/v1"}))
+        text = "".join((c.get("choices") or [{}])[0].get("delta", {}).get("content", "")
+                       for c in chunks)
+        self.assertEqual(text, "你好世界")
+        self.assertTrue(all(c.get("sojourner_backend") == "custom"
+                            for c in chunks if "sojourner_backend" in c))
+
+    def test_tool_calls_formatted_when_no_text(self):
+        def fake_upstream(base_url, api_key, payload):
+            return self.FakeResp(json.dumps({"choices": [{"message": {
+                "content": "", "tool_calls": [
+                    {"function": {"name": "search"}, "id": "1"},
+                    {"function": {"name": "read_file"}, "id": "2"}]}}]}).encode())
+        with self.mock.patch.object(server, "_upstream_call", fake_upstream):
+            chunks = list(server.iter_chat_chunks(
+                {"messages": [{"role": "user", "content": "hi"}],
+                 "backend": "custom", "api_base": "http://127.0.0.1:9/v1"}))
+        text = "".join((c.get("choices") or [{}])[0].get("delta", {}).get("content", "")
+                       for c in chunks)
+        self.assertIn("工具调用", text)
+        self.assertIn("search", text)
+        self.assertIn("read_file", text)
+        # the tool_calls delta is still emitted (sibling of delta on choices[0])
+        self.assertTrue(any((c.get("choices") or [{}])[0].get("tool_calls")
+                            for c in chunks))
+
+
 class PureFunctionEdgeTests(unittest.TestCase):
     """Boundary branches of the server module's pure helpers (offline)."""
 
@@ -1344,6 +1456,38 @@ class HandlerMethodTests(unittest.TestCase):
         h2.send_response = mock.Mock(); h2.send_header = mock.Mock(); h2.end_headers = mock.Mock()
         h2.do_OPTIONS()
         h2.send_response.assert_called_once_with(204)
+
+    def test_options_invalid_host_is_400(self):
+        from unittest import mock
+        h = self._handler()
+        h.headers["Host"] = "evil.example"
+        h.public_host = True
+        h.send_response = mock.Mock(); h.send_header = mock.Mock(); h.end_headers = mock.Mock()
+        h._err = mock.Mock()
+        h.do_OPTIONS()
+        h._err.assert_called_once_with(400, "invalid Host header")
+
+    def test_send_bytes_extra_headers(self):
+        from unittest import mock
+        h = self._handler()
+        h.send_response = mock.Mock(); h.send_header = mock.Mock(); h.end_headers = mock.Mock()
+        h.wfile = mock.Mock()
+        h._send_bytes(200, b"ok", "text/plain", extra={"X-Custom": "1"})
+        headers = {c.args[0]: c.args[1] for c in h.send_header.call_args_list}
+        self.assertEqual(headers.get("X-Custom"), "1")
+        self.assertIn("Content-Length", headers)
+        h.wfile.write.assert_called_once_with(b"ok")
+
+    def test_main_handles_keyboard_interrupt(self):
+        from unittest import mock
+        fake_httpd = mock.Mock()
+        fake_httpd.server_address = ("127.0.0.1", 8766)
+        fake_httpd.serve_forever.side_effect = KeyboardInterrupt
+        with mock.patch.object(server, "build_server", return_value=fake_httpd), \
+             mock.patch("builtins.print") as mprint:
+            self.assertEqual(server.main(), 0)
+        fake_httpd.server_close.assert_called_once()
+        self.assertTrue(any("\nstopped" in c[0][0] for c in mprint.call_args_list))
 
 
 if __name__ == "__main__":
