@@ -631,6 +631,194 @@ class RunCycleFailurePathsTests(unittest.TestCase):
             self.assertFalse(entry["decision"]["promoted"])
             self.assertIn("evaluation failed", entry["decision"]["reason"])
 
+    def test_promotion_success_updates_state(self):
+        from unittest import mock
+        import sojourner.evolution as ev
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._seed_data(root)
+            config = self._config(root)
+            state = {"best": None, "best_model": "checkpoints/old", "cycles": 0}
+            merged = root / "checkpoints" / "merged"
+            merged.mkdir(parents=True)
+            metrics = {"passed": 3, "completed": 3, "total": 4,
+                       "pass_rate": 0.75, "completion_rate": 0.75,
+                       "best_eval_loss": 0.42}
+            with mock.patch.object(ev, "_train_candidate",
+                                   return_value=(merged, {})), \
+                 mock.patch.object(ev, "_evaluate_candidate", return_value=metrics):
+                entry = ev.run_cycle(config, 1, state)
+            self.assertTrue(entry["decision"]["promoted"])
+            self.assertEqual(state["best_cycle"], 1)
+            # best_model stored relative to root when possible.
+            self.assertEqual(state["best_model"], "checkpoints/merged")
+            self.assertEqual(state["best"]["passed"], 3)
+            self.assertEqual(state["cycles"], 1)
+            # state persisted to disk.
+            persisted = json.loads((root / "state" / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(persisted["best_model"], "checkpoints/merged")
+
+    def test_best_eval_loss_copied_from_training_summary(self):
+        from unittest import mock
+        import sojourner.evolution as ev
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._seed_data(root)
+            config = self._config(root)
+            state = {"best": None, "best_model": "checkpoints/x"}
+            merged = root / "checkpoints" / "merged"
+            merged.mkdir(parents=True)
+            # eval metrics have no loss; the training summary supplies it.
+            metrics = {"passed": 2, "completed": 2, "total": 4,
+                       "pass_rate": 0.5, "completion_rate": 0.5,
+                       "best_eval_loss": None}
+            summary = {"best_eval_loss": 1.23}
+            with mock.patch.object(ev, "_train_candidate",
+                                   return_value=(merged, summary)), \
+                 mock.patch.object(ev, "_evaluate_candidate", return_value=metrics):
+                entry = ev.run_cycle(config, 1, state)
+            self.assertEqual(entry["evaluation"]["best_eval_loss"], 1.23)
+
+    def test_grpo_improvement_promotes_rl_model(self):
+        from unittest import mock
+        import sojourner.evolution as ev
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._seed_data(root)
+            config = self._config(root)
+            config.grpo = True
+            config.grpo_steps = 3
+            state = {"best": None, "best_model": "checkpoints/x"}
+            sft = root / "checkpoints" / "sft"
+            refined = root / "checkpoints" / "refined"
+            sft.mkdir(parents=True)
+            refined.mkdir(parents=True)
+            sft_metrics = {"passed": 1, "completed": 2, "total": 4,
+                           "pass_rate": 0.25, "completion_rate": 0.5,
+                           "best_eval_loss": None}
+            rl_metrics = {"passed": 3, "completed": 3, "total": 4,
+                          "pass_rate": 0.75, "completion_rate": 0.75,
+                          "best_eval_loss": None}
+
+            def fake_eval(cfg, cycle_dir, model):
+                return rl_metrics if model == refined else sft_metrics
+
+            with mock.patch.object(ev, "_train_candidate",
+                                   return_value=(sft, {})), \
+                 mock.patch.object(ev, "_evaluate_candidate", side_effect=fake_eval), \
+                 mock.patch.object(ev, "_rl_refine_candidate", return_value=refined):
+                entry = ev.run_cycle(config, 1, state)
+            self.assertTrue(entry["decision"]["promoted"])
+            self.assertTrue(entry["grpo"]["refined"])
+            # The RL model, not the SFT one, is promoted.
+            self.assertEqual(state["best_model"], "checkpoints/refined")
+
+    def test_grpo_regression_keeps_sft_model(self):
+        from unittest import mock
+        import sojourner.evolution as ev
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._seed_data(root)
+            config = self._config(root)
+            config.grpo = True
+            config.grpo_steps = 3
+            state = {"best": None, "best_model": "checkpoints/x"}
+            sft = root / "checkpoints" / "sft"
+            refined = root / "checkpoints" / "refined"
+            sft.mkdir(parents=True)
+            refined.mkdir(parents=True)
+            sft_metrics = {"passed": 3, "completed": 3, "total": 4,
+                           "pass_rate": 0.75, "completion_rate": 0.75,
+                           "best_eval_loss": None}
+            rl_metrics = {"passed": 0, "completed": 1, "total": 4,
+                          "pass_rate": 0.0, "completion_rate": 0.25,
+                          "best_eval_loss": None}
+
+            def fake_eval(cfg, cycle_dir, model):
+                return rl_metrics if model == refined else sft_metrics
+
+            with mock.patch.object(ev, "_train_candidate",
+                                   return_value=(sft, {})), \
+                 mock.patch.object(ev, "_evaluate_candidate", side_effect=fake_eval), \
+                 mock.patch.object(ev, "_rl_refine_candidate", return_value=refined):
+                entry = ev.run_cycle(config, 1, state)
+            self.assertTrue(entry["decision"]["promoted"])
+            self.assertTrue(entry["grpo"]["refined"])
+            # RL regressed: the SFT candidate is kept.
+            self.assertEqual(state["best_model"], "checkpoints/sft")
+
+    def test_self_play_collects_and_rebuilds_dataset(self):
+        from unittest import mock
+        import sojourner.evolution as ev
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._seed_data(root)
+            config = self._config(root)
+            config.self_play = True
+            state = {"best": None, "best_model": "checkpoints/x"}
+            merged = root / "checkpoints" / "merged"
+            merged.mkdir(parents=True)
+            metrics = {"passed": 1, "completed": 1, "total": 4,
+                       "pass_rate": 0.25, "completion_rate": 0.25,
+                       "best_eval_loss": None}
+            with mock.patch.object(ev, "_collect_self_play") as csp, \
+                 mock.patch.object(ev, "_train_candidate",
+                                   return_value=(merged, {})), \
+                 mock.patch.object(ev, "_evaluate_candidate", return_value=metrics):
+                ev.run_cycle(config, 1, state)
+            # _collect_self_play called with the current best model and cycle.
+            csp.assert_called_once()
+            self.assertEqual(csp.call_args[0][2], "checkpoints/x")
+            self.assertEqual(csp.call_args[0][3], 1)
+
+    def test_promotion_falls_back_to_absolute_path_when_outside_root(self):
+        from unittest import mock
+        import sojourner.evolution as ev
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._seed_data(root)
+            config = self._config(root)
+            state = {"best": None, "best_model": "checkpoints/x"}
+            # A merged model on a *different drive* (or otherwise outside the
+            # root) cannot be relativised; the code falls back to the absolute
+            # posix path rather than crashing on ValueError.
+            outside = Path("Z:/outside_models/merged")
+            metrics = {"passed": 2, "completed": 2, "total": 4,
+                       "pass_rate": 0.5, "completion_rate": 0.5,
+                       "best_eval_loss": None}
+            with mock.patch.object(ev, "_train_candidate",
+                                   return_value=(outside, {})), \
+                 mock.patch.object(ev, "_evaluate_candidate", return_value=metrics):
+                ev.run_cycle(config, 1, state)
+            # Fallback keeps the absolute path unchanged (as a posix string).
+            self.assertEqual(state["best_model"], outside.as_posix())
+
+
+class VerifySpecsReasonTests(unittest.TestCase):
+    """verify_specs must annotate *why* a spec failed, not just that it failed."""
+
+    def test_checks_failure_annotates_reason(self):
+        from sojourner.evolution import verify_specs
+        spec = TaskSpec(id="bad", task="write a.py",
+                       checks=[{"type": "file_exists", "path": "never.txt"}],
+                       actions=[[("write_file", {"path": "a.py", "content": "x"})],
+                                [("finish", {"summary": "done"})]])
+        with tempfile.TemporaryDirectory() as tmp:
+            records, reports = verify_specs([spec], Path(tmp) / "synth")
+        self.assertEqual(records, [])
+        self.assertEqual(len(reports), 1)
+        self.assertFalse(reports[0]["passed"])
+        self.assertEqual(reports[0]["reason"], "checks did not pass")
+
+    def test_tool_failure_annotates_reason(self):
+        from sojourner.evolution import verify_specs
+        spec = TaskSpec(id="badtool", task="nope", checks=[],
+                       actions=[[("run_shell", {"command": 'python -c "import sys; sys.exit(3)"'})]])
+        with tempfile.TemporaryDirectory() as tmp:
+            records, reports = verify_specs([spec], Path(tmp) / "synth")
+        self.assertEqual(records, [])
+        self.assertEqual(reports[0]["reason"], "tool call failed")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
