@@ -146,6 +146,15 @@ class TraceMainTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertIn("exported 0 example", text)
 
+    def test_unknown_command_returns_one(self):
+        # The subparser only registers "export", so this branch is defensive:
+        # it guards against a future command that is parsed but not handled.
+        # Exercise it directly by faking a parse result whose command is unknown.
+        fake_args = mock.Mock(command="bogus")
+        with mock.patch("sojourner.trace.argparse.ArgumentParser.parse_args",
+                        return_value=fake_args):
+            self.assertEqual(trace_main([]), 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

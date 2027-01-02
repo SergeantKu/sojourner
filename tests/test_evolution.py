@@ -341,6 +341,32 @@ class EndlessEvolutionTests(unittest.TestCase):
         # weights may be None (no history yet) or a dict; never a crash
         self.assertEqual(len(received), 1)
 
+    def test_endless_logs_nonempty_curriculum_weights(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_dir = root / "state"
+            state_dir.mkdir(parents=True)
+            # A history entry whose synthesis has a builder with generated>0
+            # makes curriculum() return a non-empty dict, which flips the
+            # "curriculum weights from recent pass rates" log branch.
+            (state_dir / "history.jsonl").write_text(json.dumps({
+                "type": "cycle", "mode": "full",
+                "synthesis": {"per_builder": {"math": {"verified": 3, "generated": 4}}},
+            }) + "\n", encoding="utf-8")
+            config = self._config(root, endless=True, stall_limit=1, per_cycle=1)
+
+            def fake_run(cfg, cycle, state, weights=None, difficulty_weights=None):
+                return {"cycle": cycle, "decision": {"promoted": False}}
+
+            with mock.patch.object(__import__(evolve.__module__, fromlist=["run_cycle"]),
+                                   "run_cycle", fake_run):
+                evolve(config)
+        # curriculum() -> {"math": 0.4 + 3/4 = 1.15}, so the weights log fired.
+        self.assertTrue(any("curriculum weights from recent pass rates" in m
+                            for m in config.log))
+        self.assertTrue(any("math=1.15" in m for m in config.log))
+
     def test_dry_run_still_stops_after_cycles(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

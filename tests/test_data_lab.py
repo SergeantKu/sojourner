@@ -214,6 +214,12 @@ class SandboxTests(unittest.TestCase):
                      "memoryview(b'x')"):
             self.assertTrue(data_lab.validate_code(code), code)
 
+    def test_validate_code_rejects_oversized_ast(self):
+        # A pathological expression builds >3000 AST nodes; the static
+        # validator must reject it before any runtime cost is paid.
+        code = "x = " + " + ".join(["1"] * 1600)
+        self.assertEqual(data_lab.validate_code(code), "代码过于复杂")
+
     def test_memory_bomb_is_capped_not_fatal(self):
         # A runaway allocation must fail inside the child, never OOM the host.
         # On Windows the Job Object path raises MemoryError; on POSIX the
@@ -245,6 +251,24 @@ class SandboxTests(unittest.TestCase):
         # regardless of platform (guard `memory_mib <= 0`).
         self.assertIsNone(data_lab._windows_job_runner(0))
         self.assertIsNone(data_lab._windows_job_runner(-1))
+
+    @unittest.skipUnless(os.name == "nt", "Windows Job Object path")
+    def test_windows_job_runner_falls_back_when_handle_is_null(self):
+        # When CreateJobObjectW returns a null handle (kernel refuses to create
+        # the object), the runner must transparently fall back to a plain
+        # subprocess.run rather than crashing on the null handle.
+        from unittest import mock
+        import ctypes
+        fake_kernel32 = mock.Mock()
+        fake_kernel32.CreateJobObjectW.return_value = 0
+        with mock.patch.object(ctypes, "WinDLL", return_value=fake_kernel32), \
+             mock.patch.object(data_lab.subprocess, "run", return_value=mock.Mock()) as run:
+            runner = data_lab._windows_job_runner(512)
+            self.assertIsNotNone(runner)
+            runner(["python", "-c", "pass"])
+            run.assert_called_once()
+            # Null handle -> fallback path taken, not the Popen+job assignment.
+            fake_kernel32.SetInformationJobObject.assert_not_called()
 
     def test_public_host_policy(self):
         old = os.environ.pop("SOJOURNER_DATA_CODE", None)
@@ -562,6 +586,12 @@ class ApplyOpsBranchTests(unittest.TestCase):
     def test_select_needs_one_column(self):
         with self.assertRaises(data_lab.DataError):
             data_lab.apply_ops(self.cols, self.rows, [{"op": "select", "columns": []}])
+
+    def test_empty_columns_requires_at_least_one_column(self):
+        # An empty table (no columns) with no ops still has to be rejected: a
+        # result with zero columns is meaningless downstream.
+        with self.assertRaises(data_lab.DataError):
+            data_lab.apply_ops([], [], [])
 
     def test_drop_columns_cannot_remove_all(self):
         with self.assertRaises(data_lab.DataError):

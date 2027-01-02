@@ -17,7 +17,15 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from sojourner.llm import OpenAICompatLLM, ToolCall  # noqa: E402
+from sojourner.llm import ChatModel, OpenAICompatLLM, ToolCall  # noqa: E402
+
+
+class ChatModelTests(unittest.TestCase):
+    def test_base_chat_is_abstract(self):
+        # ChatModel is an interface; its default chat() must raise so a
+        # backend that forgets to override it fails loudly.
+        with self.assertRaises(NotImplementedError):
+            ChatModel().chat([{"role": "user", "content": "hi"}])
 
 
 def _fake_response(payload: dict, status: int = 200):

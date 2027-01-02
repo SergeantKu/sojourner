@@ -1018,6 +1018,44 @@ class ChatModesTests(unittest.TestCase):
                                                  "答案 [1]"), "")
         self.assertEqual(server._citation_footer(None, "答案"), "")
 
+    def test_combined_mode_sse_stream_appends_citation_footer_in_chunks(self):
+        # Upstream streams SSE (Content-Type: text/event-stream) and the model
+        # omits citation markers; the platform must append the labelled footer
+        # as its own delta chunks after the model's streamed content.
+        def fake_many(queries, limit=5, fetcher=None, cap=8):
+            return {"query": queries[0], "queries": queries, "rounds": 2,
+                    "provider": "bing", "error": None,
+                    "results": [{"title": "A", "url": "https://a.example", "snippet": ""},
+                                {"title": "B", "url": "https://b.example", "snippet": ""}]}
+
+        class SseResp(io.BytesIO):
+            headers = {"Content-Type": "text/event-stream"}
+
+        sse_body = (
+            "data: " + json.dumps({"choices": [{"delta": {"content": "没有角标的"}}]}) + "\n\n"
+            "data: " + json.dumps({"choices": [{"delta": {"content": "回答"}}]}) + "\n\n"
+            "data: [DONE]\n\n"
+        )
+
+        def fake_upstream(base_url, api_key, payload):
+            return SseResp(sse_body.encode("utf-8"))
+
+        with self.mock.patch.object(server.web_search, "search_many", fake_many), \
+             self.mock.patch.object(server, "_upstream_call", fake_upstream):
+            chunks = list(server.iter_chat_chunks(
+                {"messages": [{"role": "user", "content": "sojourner 是什么"}],
+                 "backend": "custom", "api_base": "http://127.0.0.1:9/v1",
+                 "web_search": True, "deep_think": True}))
+        content = "".join((c.get("choices") or [{}])[0].get("delta", {}).get("content", "")
+                          for c in chunks)
+        self.assertIn("没有角标的回答", content)
+        self.assertIn("平台根据联网检索结果自动附上", content)
+        self.assertIn("[2] B — https://b.example", content)
+        # The footer arrives as its own backend-labelled chunks after content.
+        backend_chunks = [c for c in chunks if c.get("sojourner_backend") == "custom"]
+        self.assertTrue(backend_chunks)
+
+
     def test_permission_tier_is_echoed_and_normalised(self):
         def fake_upstream(base_url, api_key, payload):
             return ChatModesTests.FakeResp(json.dumps(
@@ -1553,6 +1591,24 @@ class HandlerMethodTests(unittest.TestCase):
         h.do_OPTIONS()
         h._err.assert_called_once_with(400, "invalid Host header")
 
+    def test_post_invalid_host_is_400(self):
+        from unittest import mock
+        h = self._handler()
+        h.headers["Host"] = "evil.example"
+        h.public_host = True
+        h._err = mock.Mock()
+        h.do_POST()
+        h._err.assert_called_once_with(400, "invalid Host header")
+
+    def test_delete_invalid_host_is_400(self):
+        from unittest import mock
+        h = self._handler()
+        h.headers["Host"] = "evil.example"
+        h.public_host = True
+        h._err = mock.Mock()
+        h.do_DELETE()
+        h._err.assert_called_once_with(400, "invalid Host header")
+
     def test_send_bytes_extra_headers(self):
         from unittest import mock
         h = self._handler()
@@ -1731,6 +1787,23 @@ class HandlerMethodTests(unittest.TestCase):
             h._download("missing.zip")
         h._err.assert_called_once_with(404, "download not found")
 
+    def test_download_broken_pipe_is_silent(self):
+        from unittest import mock
+        import tempfile
+        h = self._handler()
+        h._head_only = False
+        h._begin_download = mock.Mock()
+        h.wfile = mock.Mock()
+        h.wfile.write.side_effect = BrokenPipeError("client gone")
+        h._err = mock.Mock()
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "file.bin"
+            f.write_bytes(b"hello world")
+            with mock.patch.object(server.downloads, "resolve_download",
+                                   return_value=("application/octet-stream", f)):
+                h._download("file.bin")  # must not raise
+        h._err.assert_not_called()
+
     def _streaming_handler(self):
         from unittest import mock
         h = self._handler()
@@ -1785,6 +1858,27 @@ class HandlerMethodTests(unittest.TestCase):
         self.assertTrue(any(b"error" in w for w in writes))
         self.assertIn(b"[DONE]", writes[-1])
 
+    def test_chat_stream_error_frame_broken_pipe_is_silent(self):
+        from unittest import mock
+        h = self._streaming_handler()
+        # The client disconnects while we are trying to write the error frame:
+        # the first chunk writes fine, then the generator raises a non-IO error,
+        # and the inner error-frame write hits a BrokenPipeError which must be
+        # swallowed rather than replacing the original exception.
+        state = {"n": 0}
+
+        def write_side_effect(data):
+            state["n"] += 1
+            if state["n"] >= 2:  # the error frame (2nd write) fails
+                raise BrokenPipeError("client gone")
+        h.wfile.write.side_effect = write_side_effect
+        payload = {"messages": [{"role": "user", "content": "hi"}], "stream": True}
+        with mock.patch.object(server, "resolve_backend",
+                               return_value=("demo", "", "", "m")), \
+             mock.patch.object(server, "iter_chat_chunks",
+                               return_value=self._broken_generator(RuntimeError("boom"))):
+            h._chat(payload)  # must not raise
+
     def test_evolution_stream_broken_pipe_is_silent(self):
         from unittest import mock
         h = self._streaming_handler()
@@ -1794,6 +1888,36 @@ class HandlerMethodTests(unittest.TestCase):
         # broken pipe during stream: no exception propagates, no error frame
         self.assertFalse(any(b"error" in c[0][0] for c in h.wfile.write.call_args_list))
 
+    def test_evolution_stream_job_vanished_ends_cleanly(self):
+        from unittest import mock
+        h = self._streaming_handler()
+        h.evolution = mock.Mock()
+        h.evolution.get_job.return_value = None  # job already gone -> break
+        h._evolution_stream("job1")
+        # only the terminal [DONE] frame is written; no job lines.
+        writes = [c[0][0] for c in h.wfile.write.call_args_list]
+        self.assertEqual(writes, [b"data: [DONE]\n\n"])
+
+    def test_evolution_stream_running_job_polls(self):
+        from unittest import mock
+        h = self._streaming_handler()
+        h.evolution = mock.Mock()
+        # First poll: running (emits a line, then sleeps to wait for more);
+        # second poll: done (emits final snapshot and breaks).
+        h.evolution.get_job.side_effect = [
+            {"lines": ["step 1"], "status": "running", "exit_code": None,
+             "finished": False, "result": None},
+            {"lines": ["step 1"], "status": "done", "exit_code": 0,
+             "finished": True, "result": {}},
+        ]
+        with mock.patch.object(server.time, "sleep") as sleep:
+            h._evolution_stream("job1")
+        self.assertEqual(h.evolution.get_job.call_count, 2)
+        sleep.assert_called_once_with(0.4)
+        writes = [c[0][0] for c in h.wfile.write.call_args_list]
+        self.assertIn(b"data: [DONE]\n\n", writes)
+        self.assertTrue(any(b'"line": "step 1"' in w for w in writes))
+
     def test_data_upload_invalid_content_length_is_400(self):
         from unittest import mock
         h = self._handler()
@@ -1801,6 +1925,19 @@ class HandlerMethodTests(unittest.TestCase):
         h._err = mock.Mock()
         h._data_upload()
         h._err.assert_called_once_with(400, "invalid Content-Length")
+
+    def test_data_upload_oversized_drain_stops_on_early_eof(self):
+        from unittest import mock
+        # Oversized body: the handler drains up to the cap, but if the client
+        # closed mid-body (empty read), the loop must break without hanging.
+        h = self._handler()
+        h.headers["Content-Length"] = str(server.data_lab.MAX_FILE_BYTES + 1)
+        h.rfile = mock.Mock()
+        h.rfile.read.return_value = b""  # client closed -> break out of drain loop
+        h._err = mock.Mock()
+        h._data_upload()
+        h._err.assert_called_once()
+        self.assertIn("文件大小需在", h._err.call_args[0][1])
 
     def test_data_upload_parse_error_is_400(self):
         from unittest import mock
