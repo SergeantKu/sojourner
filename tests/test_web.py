@@ -1748,6 +1748,17 @@ class HandlerMethodTests(unittest.TestCase):
             raise exc
         return gen()
 
+    def test_chat_resolve_backend_valueerror_is_400(self):
+        from unittest import mock
+        h = self._handler()
+        h.public_host = False
+        h._err = mock.Mock()
+        payload = {"messages": [{"role": "user", "content": "hi"}], "stream": False}
+        with mock.patch.object(server, "resolve_backend",
+                               side_effect=ValueError("invalid backend")):
+            h._chat(payload)
+        h._err.assert_called_once_with(400, "invalid backend")
+
     def test_chat_stream_broken_pipe_is_silent(self):
         from unittest import mock
         for exc in (BrokenPipeError("gone"), ConnectionResetError("reset")):
@@ -1790,6 +1801,136 @@ class HandlerMethodTests(unittest.TestCase):
         h._err = mock.Mock()
         h._data_upload()
         h._err.assert_called_once_with(400, "invalid Content-Length")
+
+    def test_data_upload_parse_error_is_400(self):
+        from unittest import mock
+        h = self._handler()
+        h.headers["Content-Length"] = "5"
+        h.rfile = mock.Mock()
+        h.rfile.read.return_value = b"x" * 5
+        h._err = mock.Mock()
+        # parse_upload raising DataError must surface as 400, not crash.
+        with mock.patch.object(server.data_lab, "parse_upload",
+                               side_effect=server.data_lab.DataError("bad file")):
+            h._data_upload()
+        h._err.assert_called_once_with(400, "bad file")
+
+    def test_data_dataset_get_export_non_table_is_404(self):
+        from unittest import mock
+        h = self._handler()
+        h.path = "/api/data/datasets/abc/export"
+        h.data_store = mock.Mock()
+        h.data_store.get.return_value = {"id": "abc", "kind": "code"}  # not a table
+        h._err = mock.Mock()
+        h._data_dataset_get("abc/export")
+        h._err.assert_called_once_with(404, "table dataset not found")
+
+    def test_data_dataset_get_unknown_path_is_404(self):
+        from unittest import mock
+        h = self._handler()
+        h.path = "/api/data/datasets/abc/extra/segments"
+        h.data_store = mock.Mock()
+        h._err = mock.Mock()
+        h._data_dataset_get("abc/extra/segments")
+        h._err.assert_called_once_with(404, "unknown path")
+
+    def test_data_dataset_get_preview_success(self):
+        from unittest import mock
+        h = self._handler()
+        h.path = "/api/data/datasets/abc"
+        h.data_store = mock.Mock()
+        h.data_store.preview.return_value = {"meta": {"id": "abc"}, "rows": []}
+        h._json = mock.Mock()
+        h._data_dataset_get("abc")
+        h._json.assert_called_once_with(200, {"dataset": {"meta": {"id": "abc"}, "rows": []}})
+
+    def test_data_dataset_post_missing_dataset_is_404(self):
+        from unittest import mock
+        h = self._handler()
+        h.path = "/api/data/datasets/abc/sheet"
+        h.data_store = mock.Mock()
+        h.data_store.get.return_value = None
+        h._err = mock.Mock()
+        h._data_dataset_post("abc/sheet", {"sheet": "S1"})
+        h._err.assert_called_once_with(404, "dataset not found")
+
+    def test_data_dataset_post_select_sheet_success(self):
+        from unittest import mock
+        h = self._handler()
+        h.path = "/api/data/datasets/abc/sheet"
+        h.data_store = mock.Mock()
+        h.data_store.get.return_value = {"id": "abc", "kind": "table"}
+        meta = {"id": "abc", "name": "S1"}
+        h.data_store.select_sheet.return_value = meta
+        h.data_store.preview.return_value = {"meta": meta, "rows": []}
+        h._json = mock.Mock()
+        h._data_dataset_post("abc/sheet", {"sheet": "S1"})
+        h.data_store.select_sheet.assert_called_once_with("abc", "S1")
+        h._json.assert_called_once_with(200, {"dataset": meta,
+                                              "preview": {"meta": meta, "rows": []}})
+
+    def test_data_dataset_get_analyze_error_is_400(self):
+        from unittest import mock
+        h = self._handler()
+        h.path = "/api/data/datasets/abc/analyze"
+        h.data_store = mock.Mock()
+        h.data_store.get.return_value = {"id": "abc", "kind": "table",
+                                         "columns": ["a"], "rows": [{"a": "1"}]}
+        h._err = mock.Mock()
+        with mock.patch.object(server.data_lab, "analyze",
+                               side_effect=server.data_lab.DataError("bad group")):
+            h._data_dataset_get("abc/analyze")
+        h._err.assert_called_once_with(400, "bad group")
+
+    def test_data_run_dataerror_is_400(self):
+        from unittest import mock
+        h = self._handler()
+        h.public_host = False
+        h._host_ok = mock.Mock(return_value=True)
+        h._same_origin = mock.Mock(return_value=True)
+        h._token_ok = mock.Mock(return_value=True)
+        h._path = mock.Mock(return_value="/api/data/run")
+        h._body = mock.Mock(return_value={"code": "x"})
+        h._rate_limited = mock.Mock(return_value=False)
+        h.data_store = mock.Mock()
+        h._err = mock.Mock()
+        with mock.patch.object(server.data_lab, "run_python",
+                               side_effect=server.data_lab.DataError("bad code")):
+            h.do_POST()
+        h._err.assert_called_once_with(400, "bad code")
+
+    def test_sft_import_valueerror_is_400(self):
+        from unittest import mock
+        h = self._handler()
+        h.public_host = False
+        h._host_ok = mock.Mock(return_value=True)
+        h._same_origin = mock.Mock(return_value=True)
+        h._token_ok = mock.Mock(return_value=True)
+        h._path = mock.Mock(return_value="/api/evolution/sft-import")
+        h._body = mock.Mock(return_value={"records": []})
+        h._rate_limited = mock.Mock(return_value=False)
+        h.evolution = mock.Mock()
+        h.evolution.import_sft.side_effect = ValueError("bad record")
+        h._err = mock.Mock()
+        h.do_POST()
+        h._err.assert_called_once_with(400, "bad record")
+
+    def test_data_run_permission_error_is_403(self):
+        from unittest import mock
+        h = self._handler()
+        h.public_host = False
+        h._host_ok = mock.Mock(return_value=True)
+        h._same_origin = mock.Mock(return_value=True)
+        h._token_ok = mock.Mock(return_value=True)
+        h._path = mock.Mock(return_value="/api/data/run")
+        h._body = mock.Mock(return_value={"code": "x"})
+        h._rate_limited = mock.Mock(return_value=False)
+        h.data_store = mock.Mock()
+        h._err = mock.Mock()
+        with mock.patch.object(server.data_lab, "run_python",
+                               side_effect=PermissionError("disabled")):
+            h.do_POST()
+        h._err.assert_called_once_with(403, "disabled")
 
     # ------------------------------------------------------------------
     # Rate-limit early-return branches inside do_POST
