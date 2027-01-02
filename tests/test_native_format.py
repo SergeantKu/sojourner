@@ -74,6 +74,11 @@ class NativeFormatTests(unittest.TestCase):
         self.assertEqual(content, "最终答案")
         self.assertEqual(calls, [])
 
+    def test_split_reasoning_without_think_returns_whole_text(self):
+        # No <think> chain: the entire text is the answer, reasoning is empty.
+        from sojourner.native_format import split_reasoning
+        self.assertEqual(split_reasoning("just an answer"), ("", "just an answer"))
+
     def test_truncated_think_has_no_answer(self):
         reasoning, content, calls = parse_assistant_output("<think>还在思考")
         self.assertEqual(reasoning, "还在思考")
@@ -145,6 +150,69 @@ class NativeFormatTests(unittest.TestCase):
         self.assertTrue(all(text.startswith(ASSISTANT) for text in trainable))
         self.assertTrue(trainable[0].startswith(ASSISTANT + "sure" + TOOL_CALLS_BEGIN))
         self.assertEqual(trainable[1], ASSISTANT + "done" + EOS)
+
+    def test_render_segments_serialises_dict_arguments(self):
+        # A tool call whose arguments are already a dict (not a JSON string)
+        # must be serialised during rendering, matching the OpenAI object shape.
+        msgs = [
+            {"role": "user", "content": "t"},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c1", "type": "function",
+                 "function": {"name": "write_file",
+                              "arguments": {"path": "a.py", "content": "x"}}}]},
+        ]
+        rendered = render_transcript(msgs)
+        self.assertIn('{"path": "a.py", "content": "x"}', rendered)
+
+    def test_parse_strict_mode_malformed_json_keeps_raw(self):
+        # A well-formed call block whose JSON body is corrupt (valid syntax to
+        # the regex, invalid to json.loads) is kept as _raw_arguments rather
+        # than crashing or dropping the call.
+        raw = (TOOL_CALLS_BEGIN + TOOL_CALL_BEGIN + "function" + TOOL_SEP
+               + 'run_shell\n```json\n{"command": "x"\n```' + TOOL_CALL_END)
+        content, calls = parse_assistant_text(raw)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].name, "run_shell")
+        self.assertEqual(calls[0].arguments, {"_raw_arguments": '{"command": "x"'})
+
+    def test_parse_strict_mode_non_object_arguments_wrapped(self):
+        # A call whose JSON parses but is a list (not an object) is wrapped as
+        # {"value": ...} so downstream code always gets a dict.
+        raw = (TOOL_CALLS_BEGIN + TOOL_CALL_BEGIN + "function" + TOOL_SEP
+               + 'finish\n```json\n[1, 2, 3]\n```' + TOOL_CALL_END)
+        content, calls = parse_assistant_text(raw)
+        self.assertEqual(calls[0].arguments, {"value": [1, 2, 3]})
+
+    def test_lenient_tool_calls_skips_chunk_without_separator(self):
+        # A malformed chunk that has no tool_sep must be skipped, not treated
+        # as a call. Exercise _lenient_tool_calls directly via a block that
+        # only contains a partial name with no separator.
+        from sojourner.native_format import _lenient_tool_calls
+        text = TOOL_CALLS_BEGIN + TOOL_CALL_BEGIN + "no_sep_here_without_marker"
+        calls = _lenient_tool_calls(text)
+        self.assertEqual(calls, [])
+
+    def test_longest_json_object_recovers_non_object_value(self):
+        # When the body's longest JSON prefix is a list (not an object), it is
+        # wrapped as {"value": ...}.
+        from sojourner.native_format import _longest_json_object
+        self.assertEqual(_longest_json_object('[1, 2, 3] trailing'), {"value": [1, 2, 3]})
+        # A value that is a valid object prefix is returned as-is.
+        self.assertEqual(_longest_json_object('{"a": 1} junk'), {"a": 1})
+        # Unparseable text (or a bare scalar, which has no }/] terminator) yields
+        # None; the caller then falls back to _raw_arguments.
+        self.assertIsNone(_longest_json_object("not json at all"))
+        self.assertIsNone(_longest_json_object("42"))
+
+    def test_longest_json_object_skips_invalid_prefixes(self):
+        # A longer prefix ending in } that is invalid JSON is skipped and the
+        # search continues to the longest *valid* object prefix. Here the full
+        # string ends in ']' (invalid), but the inner '{"a": 1}' is valid.
+        from sojourner.native_format import _longest_json_object
+        self.assertEqual(_longest_json_object('{"a": 1}]'), {"a": 1})
+        # A trailing-comma object has no valid }-terminated prefix at all, so it
+        # falls through to None (caller then uses _raw_arguments).
+        self.assertIsNone(_longest_json_object('{"a": 1,}'))
 
     def test_encode_example_assistant_only_masking(self):
         segments = render_segments(SAMPLE_MESSAGES)
