@@ -137,8 +137,12 @@ def grpo_update(groups: list[list[dict]], optimizer, clip_eps: float,
     CI validates the direction/magnitude, a GPU run validates the gradient.
     """
     # Flatten groups into parallel scalar lists first — the maths is identical
-    # whether we then build tensors or not.
-    flat_new: list[float] = []
+    # whether we then build tensors or not. ``new_logprobs`` may carry *either*
+    # plain floats (offline/CI) or graph-attached torch tensors (a real
+    # ``--full-ratio`` step); the tensor path below preserves the gradient when
+    # tensors are present, and reconstructs an (ungradable, honest) leaf only for
+    # the float fallback.
+    flat_new: list[object] = []
     flat_old: list[float] = []
     flat_adv: list[float] = []
     flat_ref: list[float] | None = [] if ref_logprobs is not None else None
@@ -162,8 +166,9 @@ def grpo_update(groups: list[list[dict]], optimizer, clip_eps: float,
         return 0.0
 
     # Scalar numeric loss — always computable, no torch, no gradient.
-    numeric_loss = grpo_loss(flat_new, flat_old, flat_adv, clip_eps=clip_eps,
-                             kl_coef=kl_coef, ref_logprobs=flat_ref)
+    numeric_loss = grpo_loss([float(x) for x in flat_new], flat_old, flat_adv,
+                             clip_eps=clip_eps, kl_coef=kl_coef,
+                             ref_logprobs=flat_ref)
 
     # Tensor path — builds the differentiable graph and steps the optimizer.
     try:
@@ -173,7 +178,17 @@ def grpo_update(groups: list[list[dict]], optimizer, clip_eps: float,
         # no-op in offline/CI contexts, so the maths is still verifiable.
         return numeric_loss
 
-    new_t = torch.tensor(flat_new, requires_grad=True)
+    # Preserve the gradient when ``new_logprobs`` carried torch tensors (a real
+    # ``--full-ratio`` step): stack them so ``exp(log pi_new - log pi_old)`` keeps
+    # a gradient path back to the policy parameters. Float entries (the honest
+    # ratio=1 fallback or offline callers) are promoted to a leaf that carries no
+    # gradient to the model — this is the documented degraded path.
+    new_is_tensor = any(isinstance(x, torch.Tensor) for x in flat_new)
+    if new_is_tensor:
+        new_t = torch.stack([x if isinstance(x, torch.Tensor) else torch.tensor(float(x))
+                             for x in flat_new])
+    else:
+        new_t = torch.tensor([float(x) for x in flat_new], requires_grad=True)
     old_t = torch.tensor(flat_old)
     adv_t = torch.tensor(flat_adv)
     ref_t = torch.tensor(flat_ref) if flat_ref else None
@@ -256,6 +271,10 @@ def main() -> int:
                 group_refs.append(None)
 
         # Re-score with gradients for the true importance ratio when requested.
+        # Keep the returned tensor (grad attached to the policy params) so the
+        # ratio exp(log pi_new - log pi_old) carries a real gradient; detaching
+        # here would silently break the RL update and make --full-ratio a no-op
+        # that merely changes the numeric loss.
         new_logprobs = None
         if args.full_ratio:
             new_logprobs = []
@@ -264,7 +283,7 @@ def main() -> int:
                 for r in rollouts:
                     if r.get("messages") and r["messages"][-1].get("role") == "assistant":
                         try:
-                            nlp.append(float(policy.score_sequence(r["messages"], grad=True).detach()))
+                            nlp.append(policy.score_sequence(r["messages"], grad=True))
                         except Exception:
                             nlp.append(r.get("logprob", 0.0))
                     else:

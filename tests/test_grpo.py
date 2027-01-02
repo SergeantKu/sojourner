@@ -136,6 +136,82 @@ class TrainGrpoUpdateTests(unittest.TestCase):
                            0.2, 0.0, None)
         self.assertEqual(loss, 0.0)
 
+    def test_tensor_new_logprobs_keeps_gradient(self):
+        """A real --full-ratio step must not detach the current-policy log-probs.
+
+        When ``new_logprobs`` carries torch tensors (as ``score_sequence(grad=True)``
+        returns), grpo_update must ``torch.stack`` them so the importance ratio
+        keeps a gradient path back to the policy parameters. Detaching here would
+        silently make --full-ratio a no-op (gradient zero, no weight update).
+        """
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("torch not installed")
+        from train.train_grpo import grpo_update
+
+        # Two groups of two rollouts; new log-probs are leaves with grad enabled,
+        # standing in for the current-policy log pi_new scored with gradients.
+        new_logprobs = [
+            [torch.tensor(-1.3, requires_grad=True), torch.tensor(-0.8, requires_grad=True)],
+            [torch.tensor(-1.0, requires_grad=True), torch.tensor(-1.2, requires_grad=True)],
+        ]
+
+        class GradOpt:
+            def __init__(self):
+                self.stepped = False
+            def zero_grad(self):
+                pass
+            def step(self):
+                self.stepped = True
+
+        opt = GradOpt()
+        loss = grpo_update(self._groups(), opt, 0.2, 0.0, None,
+                           new_logprobs=new_logprobs)
+        self.assertNotEqual(loss, 0.0)
+        self.assertTrue(opt.stepped)
+        # At least one new log-prob must have received a non-zero gradient, proof
+        # the ratio is wired into the graph rather than detached into constants.
+        # (Not *every* one: PPO's clipped surrogate zeroes the gradient on tokens
+        # whose ratio lands outside the clip band — that is the point of clipping.)
+        grads = [float(t.grad) for row in new_logprobs for t in row]
+        self.assertTrue(all(g is not None for g in grads))
+        self.assertTrue(any(g != 0.0 for g in grads))
+
+    def test_mixed_tensor_float_new_logprobs_keeps_gradient(self):
+        """Mixed tensor/float new_logprobs (scoring failure degrades to a float)
+        still stack into a differentiable graph for the tensor entries."""
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("torch not installed")
+        from train.train_grpo import grpo_update
+
+        new_logprobs = [
+            [torch.tensor(-1.3, requires_grad=True), -0.8],  # one float (degraded)
+            [torch.tensor(-1.0, requires_grad=True), -1.2],
+        ]
+
+        class GradOpt:
+            def __init__(self):
+                self.stepped = False
+            def zero_grad(self):
+                pass
+            def step(self):
+                self.stepped = True
+
+        opt = GradOpt()
+        loss = grpo_update(self._groups(), opt, 0.2, 0.0, None,
+                           new_logprobs=new_logprobs)
+        self.assertNotEqual(loss, 0.0)
+        self.assertTrue(opt.stepped)
+        # The tensor entries still carry a (non-null) gradient; the float entries
+        # are constants. At least one tensor entry is non-zero.
+        self.assertIsNotNone(new_logprobs[0][0].grad)
+        self.assertIsNotNone(new_logprobs[1][0].grad)
+        grads = [float(new_logprobs[0][0].grad), float(new_logprobs[1][0].grad)]
+        self.assertTrue(any(g != 0.0 for g in grads))
+
 
 class ScoreSequenceValidationTests(unittest.TestCase):
     """The log-prob scorer rejects non-assistant final turns without a model."""
