@@ -157,6 +157,81 @@ class ToolTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("invalid arguments", result.output)
 
+    def test_edit_file_missing_file(self):
+        result = execute("edit_file", {"path": "nope.txt", "old": "a", "new": "b"}, self.ctx)
+        self.assertFalse(result.ok)
+        self.assertIn("file not found", result.output)
+
+    def test_normalize_command_is_identity_off_windows(self):
+        # On POSIX, python3 is a real binary and must not be rewritten.
+        from unittest import mock
+        from sojourner.tools import _normalize_command
+        with mock.patch("sojourner.tools.os.name", "posix"):
+            self.assertEqual(_normalize_command("python3 double.py 21"), "python3 double.py 21")
+            self.assertEqual(_normalize_command("cd . && python3 -m unittest"),
+                             "cd . && python3 -m unittest")
+
+    def test_finish_tool_returns_summary(self):
+        result = execute("finish", {"summary": "all done"}, self.ctx)
+        self.assertTrue(result.ok)
+        self.assertEqual(result.output, "all done")
+
+    def test_execute_catches_generic_handler_exception(self):
+        # A handler raising a non-TypeError exception must still be caught and
+        # turned into a typed error result (keeps the agent loop alive). We
+        # patch a *known* tool's handler (so the permission gate passes) to
+        # raise, rather than inventing a tool name the policy would deny first.
+        from unittest import mock
+        import sojourner.tools as tools_mod
+        original = TOOLS["list_dir"]["handler"]
+        try:
+            TOOLS["list_dir"]["handler"] = lambda ctx, path=".": (_ for _ in ()).throw(ValueError("boom inner"))
+            result = execute("list_dir", {"path": "."}, self.ctx)
+        finally:
+            TOOLS["list_dir"]["handler"] = original
+        self.assertFalse(result.ok)
+        self.assertIn("ValueError", result.output)
+        self.assertIn("boom inner", result.output)
+
+    def test_tool_result_as_text_serialises_ok_and_output(self):
+        from sojourner.tools import ToolResult
+        self.assertEqual(ToolResult(True, "done").as_text(), '{"ok": true, "output": "done"}')
+        self.assertEqual(ToolResult(False, 'x"y').as_text(), '{"ok": false, "output": "x\\"y"}')
+
+    def test_run_shell_captures_stderr(self):
+        result = execute("run_shell",
+                         {"command": 'python -c "import sys; print(\'to stdout\'); print(\'to stderr\', file=sys.stderr)"'},
+                         self.ctx)
+        self.assertTrue(result.ok)
+        self.assertIn("to stdout", result.output)
+        self.assertIn("[stderr]", result.output)
+        self.assertIn("to stderr", result.output)
+
+    def test_ask_decision_approved_runs_and_remembers(self):
+        # Under the ask tier, a state-changing tool needs approval. When the
+        # user approves, it runs AND the approval is remembered for the session.
+        ask_ctx = ToolContext(self.ws, Policy(self.ws, "ask"),
+                              approve=lambda prompt: True)
+        result = execute("write_file", {"path": "approved.txt", "content": "hi"}, ask_ctx)
+        self.assertTrue(result.ok)
+        self.assertTrue((self.ws / "approved.txt").is_file())
+        self.assertTrue(ask_ctx.policy.was_approved("write_file", {"path": "approved.txt", "content": "hi"}))
+
+    def test_ask_decision_denied_without_approval(self):
+        # Under ask, no approver (or a rejecting approver) blocks the write and
+        # does NOT touch the filesystem.
+        no_approve = ToolContext(self.ws, Policy(self.ws, "ask"), approve=None)
+        result = execute("write_file", {"path": "blocked.txt", "content": "hi"}, no_approve)
+        self.assertFalse(result.ok)
+        self.assertIn("DENIED [approval]", result.output)
+        self.assertFalse((self.ws / "blocked.txt").exists())
+
+        rejecting = ToolContext(self.ws, Policy(self.ws, "ask"), approve=lambda prompt: False)
+        result = execute("write_file", {"path": "blocked.txt", "content": "hi"}, rejecting)
+        self.assertFalse(result.ok)
+        self.assertIn("DENIED [approval]", result.output)
+        self.assertFalse((self.ws / "blocked.txt").exists())
+
 
 class GuiDelegateTests(unittest.TestCase):
     """GUI/browser tools must degrade honestly when no connector is wired."""
@@ -187,6 +262,34 @@ class GuiDelegateTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("browser_screenshot failed", result.output)
         self.assertIn("RuntimeError", result.output)
+
+    def test_each_gui_tool_passes_correct_verb_and_args(self):
+        # Every GUI handler is a thin wrapper over _gui_delegate; verify each
+        # one forwards its verb and argument payload intact.
+        from sojourner.tools import ToolResult
+
+        seen = {}
+
+        def capture(verb, args):
+            seen["verb"] = verb
+            seen["args"] = args
+            return ToolResult(True, "ok")
+
+        self.ctx.gui = capture
+        cases = [
+            ("browser_type", {"selector": "#id", "text": "hi"}),
+            ("browser_click", {"selector": ".btn"}),
+            ("browser_screenshot", {}),
+            ("computer_open_app", {"app": "calc"}),
+            ("computer_type", {"text": "hello"}),
+            ("computer_key", {"key": "ctrl+c"}),
+            ("computer_screenshot", {}),
+        ]
+        for verb, args in cases:
+            result = execute(verb, args, self.ctx)
+            self.assertTrue(result.ok, verb)
+            self.assertEqual(seen["verb"], verb)
+            self.assertEqual(seen["args"], args)
 
 
 if __name__ == "__main__":
