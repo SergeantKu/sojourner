@@ -80,6 +80,9 @@ def _decode(raw: bytes) -> str:
             return raw.decode(enc)
         except UnicodeDecodeError:
             continue
+    # Unreachable: latin-1 decodes every byte sequence, so this branch is a
+    # defensive guard only. It documents that _decode can only fail on a truly
+    # pathological input, never on ordinary files.
     raise DataError("无法识别文件编码，请另存为 UTF-8 CSV 或 XLSX")
 
 
@@ -346,14 +349,19 @@ def to_number(value):
     s = str(value).strip().replace(",", "").replace(" ", "")
     if not s:
         return None
+    # A trailing '%' marks a percentage: strip it and scale by 1/100 so that
+    # "50%" parses as 0.5 rather than the literal integer 50.
+    is_pct = s.endswith("%")
     s = s.rstrip("%").lstrip("¥$€£")
-    if s.endswith("%"):
+    if not s:
         return None
     try:
         n = float(s)
-        return n if math.isfinite(n) else None
     except ValueError:
         return None
+    if is_pct:
+        n /= 100.0
+    return n if math.isfinite(n) else None
 
 
 def infer_type(values: list[str]) -> str:

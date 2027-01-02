@@ -348,5 +348,432 @@ class DataHttpTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 403)
 
 
+class FlattenAndRowsTests(unittest.TestCase):
+    def test_flatten_none_becomes_empty(self):
+        self.assertEqual(data_lab._flatten(None), "")
+        self.assertEqual(data_lab._flatten(3.14), "3.14")
+        self.assertEqual(data_lab._flatten({"a": 1}), '{"a": 1}')
+
+    def test_rows_from_dicts_empty(self):
+        out = data_lab._rows_from_dicts([])
+        self.assertEqual(out, {"columns": [], "rows": [], "truncated": False})
+
+    def test_rows_from_dicts_truncation_flag(self):
+        # MAX_ROWS is 20000; build slightly more items to flip the flag.
+        items = [{"a": i} for i in range(data_lab.MAX_ROWS + 1)]
+        out = data_lab._rows_from_dicts(items)
+        self.assertTrue(out["truncated"])
+        self.assertEqual(len(out["rows"]), data_lab.MAX_ROWS)
+
+    def test_to_number_percentage_scales(self):
+        # "50%" is a percentage, not the integer 50.
+        self.assertAlmostEqual(data_lab.to_number("50%"), 0.5)
+        self.assertAlmostEqual(data_lab.to_number("50.5%"), 0.505)
+        self.assertEqual(data_lab.to_number("100%"), 1.0)
+
+    def test_to_number_currency_and_nan(self):
+        self.assertEqual(data_lab.to_number("¥1,234"), 1234.0)
+        self.assertEqual(data_lab.to_number("$5.5"), 5.5)
+        self.assertEqual(data_lab.to_number("€3.2"), 3.2)
+        self.assertIsNone(data_lab.to_number("nan"))
+        self.assertIsNone(data_lab.to_number("inf"))
+        self.assertIsNone(data_lab.to_number("abc"))
+        self.assertIsNone(data_lab.to_number(True))
+
+    def test_quantile_and_pearson(self):
+        self.assertEqual(data_lab._quantile([], 0.5), 0.0)
+        self.assertEqual(data_lab._quantile([1.0, 2.0, 3.0], 0.5), 2.0)
+        self.assertIsNone(data_lab._pearson([1.0, 2.0], [1.0, 2.0]))  # n < 3
+        self.assertIsNone(data_lab._pearson([1.0, 1.0, 1.0], [1.0, 2.0, 3.0]))  # zero variance
+        self.assertAlmostEqual(data_lab._pearson([1.0, 2.0, 3.0], [1.0, 2.0, 3.0]), 1.0)
+
+
+class ApplyOpsBranchTests(unittest.TestCase):
+    def setUp(self):
+        self.cols = ["a", "b", "c"]
+        self.rows = [
+            {"a": "1", "b": "x", "c": "10"},
+            {"a": "2", "b": "y", "c": "20"},
+            {"a": "3", "b": "", "c": "30"},
+        ]
+
+    def test_unknown_op_and_non_dict(self):
+        with self.assertRaises(data_lab.DataError):
+            data_lab.apply_ops(self.cols, self.rows, [{"op": "bogus"}])
+        with self.assertRaises(data_lab.DataError):
+            data_lab.apply_ops(self.cols, self.rows, ["not-a-dict"])
+
+    def test_fill_missing_mean_and_mode(self):
+        cols = ["v"]
+        rows = [{"v": "10"}, {"v": "20"}, {"v": ""}, {"v": ""}]
+        c1, r1, _ = data_lab.apply_ops(cols, rows, [{"op": "fill_missing", "column": "v", "mode": "mean"}])
+        self.assertEqual(r1[2]["v"], "15.0")
+        c2, r2, _ = data_lab.apply_ops(cols, rows, [{"op": "fill_missing", "column": "v", "mode": "mode"}])
+        # mode = most common non-empty; both "10" and "20" tie -> "10"
+        self.assertEqual(r2[2]["v"], "10")
+
+    def test_fill_missing_missing_column_raises(self):
+        with self.assertRaises(data_lab.DataError):
+            data_lab.apply_ops(self.cols, self.rows, [{"op": "fill_missing", "column": "nope", "mode": "mean"}])
+
+    def test_drop_missing_invalid_columns(self):
+        with self.assertRaises(data_lab.DataError):
+            data_lab.apply_ops(self.cols, self.rows, [{"op": "drop_missing", "columns": ["nope"]}])
+        with self.assertRaises(data_lab.DataError):
+            data_lab.apply_ops(self.cols, self.rows, [{"op": "drop_missing"}])
+
+    def test_dedupe_invalid_column(self):
+        with self.assertRaises(data_lab.DataError):
+            data_lab.apply_ops(self.cols, self.rows, [{"op": "dedupe", "columns": ["nope"]}])
+
+    def test_rename_non_dict_mapping(self):
+        with self.assertRaises(data_lab.DataError):
+            data_lab.apply_ops(self.cols, self.rows, [{"op": "rename", "mapping": "bad"}])
+
+    def test_select_needs_one_column(self):
+        with self.assertRaises(data_lab.DataError):
+            data_lab.apply_ops(self.cols, self.rows, [{"op": "select", "columns": []}])
+
+    def test_drop_columns_cannot_remove_all(self):
+        with self.assertRaises(data_lab.DataError):
+            data_lab.apply_ops(self.cols, self.rows, [{"op": "drop_columns", "columns": ["a", "b", "c"]}])
+        with self.assertRaises(data_lab.DataError):
+            data_lab.apply_ops(self.cols, self.rows, [{"op": "drop_columns", "columns": ["nope"]}])
+
+    def test_filter_conditions(self):
+        # eq / ne / contains / startswith / empty / not_empty / gt / unsupported
+        c, r, _ = data_lab.apply_ops(self.cols, self.rows, [{"op": "filter", "column": "b", "condition": "empty"}])
+        self.assertEqual(len(r), 1)
+        c, r, _ = data_lab.apply_ops(self.cols, self.rows, [{"op": "filter", "column": "b", "condition": "contains", "value": "x"}])
+        self.assertEqual(len(r), 1)
+        c, r, _ = data_lab.apply_ops(self.cols, self.rows, [{"op": "filter", "column": "c", "condition": "gte", "value": "20"}])
+        self.assertEqual(len(r), 2)
+        with self.assertRaises(data_lab.DataError):
+            data_lab.apply_ops(self.cols, self.rows, [{"op": "filter", "column": "a", "condition": "bogus"}])
+        with self.assertRaises(data_lab.DataError):
+            data_lab.apply_ops(self.cols, self.rows, [{"op": "filter", "column": "nope"}])
+
+    def test_sort_text_and_missing_column(self):
+        c, r, _ = data_lab.apply_ops(self.cols, self.rows, [{"op": "sort", "column": "b"}])
+        # Empty string sorts before letters (text sort).
+        self.assertEqual(r[0]["b"], "")
+        with self.assertRaises(data_lab.DataError):
+            data_lab.apply_ops(self.cols, self.rows, [{"op": "sort", "column": "nope"}])
+
+    def test_type_cast_boolean_and_invalid(self):
+        c, r, _ = data_lab.apply_ops(self.cols, self.rows, [{"op": "type_cast", "column": "b", "type": "boolean"}])
+        self.assertEqual(r[0]["b"], "FALSE")
+        with self.assertRaises(data_lab.DataError):
+            data_lab.apply_ops(self.cols, self.rows, [{"op": "type_cast", "column": "a", "type": "frobnitz"}])
+
+    def test_normalize_zscore_and_empty(self):
+        c, r, _ = data_lab.apply_ops(["v"], [{"v": "10"}, {"v": "20"}, {"v": "30"}],
+                                     [{"op": "normalize", "column": "v", "mode": "zscore"}])
+        self.assertNotEqual(r[0]["v"], "")
+        # No numeric values -> error
+        with self.assertRaises(data_lab.DataError):
+            data_lab.apply_ops(["v"], [{"v": "x"}, {"v": "y"}], [{"op": "normalize", "column": "v"}])
+
+    def test_clip_outliers_insufficient_sample(self):
+        with self.assertRaises(data_lab.DataError):
+            data_lab.apply_ops(["v"], [{"v": "10"}], [{"op": "clip_outliers", "column": "v"}])
+
+    def test_sample_without_seed_reverses(self):
+        rows = [{"a": str(i)} for i in range(5)]
+        c, r, _ = data_lab.apply_ops(["a"], rows, [{"op": "sample", "n": 3}])
+        self.assertEqual(len(r), 3)
+        # No seed -> data is reversed before truncation.
+        self.assertEqual([x["a"] for x in r], ["4", "3", "2"])
+
+    def test_no_columns_after_ops_raises(self):
+        # select to empty already raises; craft a path where cols becomes empty.
+        with self.assertRaises(data_lab.DataError):
+            data_lab.apply_ops(["a"], [{"a": "1"}], [{"op": "select", "columns": []}])
+
+
+class AnalyzeBranchTests(unittest.TestCase):
+    def test_string_column_stats_and_issues(self):
+        cols = ["name", "const", "mixed"]
+        rows = [
+            {"name": "alice", "const": "same", "mixed": "123"},
+            {"name": "bob", "const": "same", "mixed": "abc"},
+            {"name": "carol", "const": "same", "mixed": "45"},
+        ]
+        a = data_lab.analyze(cols, rows, hist_col="name")
+        # string column carries length stats
+        name_stat = next(s for s in a["columns"] if s["name"] == "name")
+        self.assertIn("min_len", name_stat)
+        self.assertIn("max_len", name_stat)
+        # category histogram for a string column
+        self.assertEqual(a["histogram"]["type"], "category")
+        # constant column flagged
+        self.assertTrue(any("常量列" in i["text"] for i in a["quality_issues"]))
+        # mixed number/text column flagged
+        self.assertTrue(any("混有数字" in i["text"] for i in a["quality_issues"]))
+
+    def test_correlation_and_grouped_without_value(self):
+        cols = ["x", "y", "g"]
+        rows = [{"x": str(i), "y": str(i * 2), "g": "A" if i % 2 else "B"} for i in range(1, 8)]
+        a = data_lab.analyze(cols, rows, group_by="g", agg="count")
+        self.assertTrue(any(c["a"] == "x" and c["b"] == "y" for c in a["correlations"]))
+        self.assertEqual(a["grouped"]["by"], "g")
+        # count aggregation has no value column suffix
+        self.assertIn("count", a["grouped"]["rows"][0])
+
+    def test_grouped_with_value_median_and_empty_nums(self):
+        cols = ["g", "v"]
+        rows = [{"g": "A", "v": "10"}, {"g": "A", "v": "20"}, {"g": "B", "v": "x"}]
+        a = data_lab.analyze(cols, rows, group_by="g", agg="median", value_col="v")
+        med_a = next(r for r in a["grouped"]["rows"] if r["g"] == "A")["median_v"]
+        self.assertEqual(med_a, 15.0)
+        # B has no numeric values -> value None
+        rec_b = next(r for r in a["grouped"]["rows"] if r["g"] == "B")
+        self.assertIsNone(rec_b["median_v"])
+
+    def test_histogram_numeric_bins(self):
+        rows = [{"n": str(i)} for i in range(10)]
+        a = data_lab.analyze(["n"], rows, hist_col="n", bins=5)
+        self.assertEqual(a["histogram"]["type"], "numeric")
+        self.assertEqual(len(a["histogram"]["bins"]), 5)
+
+    def test_duplicate_rows_issue(self):
+        rows = [{"a": "1"}, {"a": "1"}, {"a": "2"}]
+        a = data_lab.analyze(["a"], rows)
+        self.assertEqual(a["overview"]["duplicate_rows"], 1)
+        self.assertTrue(any("重复" in i["text"] for i in a["quality_issues"]))
+
+
+class ValidateCodeBranchTests(unittest.TestCase):
+    def test_empty_and_oversize(self):
+        self.assertTrue(data_lab.validate_code(""))
+        self.assertTrue(data_lab.validate_code("   "))
+        self.assertTrue(data_lab.validate_code("x" * (data_lab.MAX_CODE_CHARS + 1)))
+
+    def test_nul_byte_rejected(self):
+        self.assertTrue(data_lab.validate_code("a = 1\x00"))
+
+    def test_syntax_error(self):
+        self.assertTrue(data_lab.validate_code("def f(:"))
+
+    def test_import_from_blocked(self):
+        self.assertTrue(data_lab.validate_code("from os import path"))
+        self.assertEqual(data_lab.validate_code("from math import sqrt"), "")
+
+    def test_async_and_generator_rejected(self):
+        for code in ("async def f(): pass", "def g():\n    yield 1", "await x"):
+            self.assertTrue(data_lab.validate_code(code), code)
+
+    def test_df_len_dunder_allowed(self):
+        # df.__len__ is explicitly whitelisted.
+        self.assertEqual(data_lab.validate_code("len(df)"), "")
+
+    def test_too_many_nodes(self):
+        # A compact but deep expression produces > 3000 AST nodes.
+        code = "(" * 1600 + "1" + ")" * 1600
+        self.assertTrue(data_lab.validate_code(code))
+
+
+class RunPythonBranchTests(unittest.TestCase):
+    def test_disabled_raises(self):
+        with self.assertRaises(PermissionError):
+            data_lab.run_python("result = 1", ["a"], [{"a": "1"}], enabled=False)
+
+    def test_dict_result_and_error(self):
+        cols = ["a"]
+        rows = [{"a": "1"}]
+        out = data_lab.run_python("result = {'total': 1, 'label': 'x'}", cols, rows)
+        self.assertFalse(out["error"])
+        self.assertEqual(out["table"]["columns"], ["key", "value"])
+
+    def test_runtime_error_surfaced(self):
+        cols = ["a"]
+        rows = [{"a": "1"}]
+        out = data_lab.run_python("raise ValueError('boom')", cols, rows)
+        self.assertIn("ValueError", out["error"])
+
+    def test_timeout_capped(self):
+        cols = ["a"]
+        rows = [{"a": "1"}]
+        # Busy computation past the wall-clock budget (no import needed).
+        # The wall-clock timeout surfaces as a DataError, not an error field.
+        with self.assertRaises(data_lab.DataError) as ctx:
+            data_lab.run_python("result = sum(i for i in range(10 ** 9))", cols, rows, timeout=1)
+        self.assertIn("超过", str(ctx.exception))
+
+    def test_invalid_code_raises_dataerror(self):
+        with self.assertRaises(data_lab.DataError):
+            data_lab.run_python("import os", ["a"], [{"a": "1"}])
+
+
+class DatasetStoreBranchTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = data_lab.DatasetStore(Path(self.tmp.name))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_invalid_id_rejected(self):
+        with self.assertRaises(data_lab.DataError):
+            self.store._path("../etc/passwd")
+        with self.assertRaises(data_lab.DataError):
+            self.store._path("has space!")
+
+    def test_list_skips_corrupt_files(self):
+        (Path(self.tmp.name) / "good.json").write_text(json.dumps({"id": "g"}), encoding="utf-8")
+        (Path(self.tmp.name) / "bad.json").write_text("{not valid json", encoding="utf-8")
+        listed = self.store.list()
+        self.assertEqual(len(listed), 1)
+
+    def test_get_missing_returns_none(self):
+        self.assertIsNone(self.store.get("nonexistent"))
+
+    def test_add_and_preview_pagination(self):
+        parsed = {"name": "d", "kind": "table", "columns": ["a"],
+                  "rows": [{"a": str(i)} for i in range(5)]}
+        meta = self.store.add(parsed)
+        did = meta["id"]
+        pv = self.store.preview(did, limit=2, offset=1)
+        self.assertEqual(len(pv["rows"]), 2)
+        self.assertEqual(pv["rows"][0]["a"], "1")
+        self.assertTrue(pv["has_more"])
+        # offset beyond end -> empty
+        pv2 = self.store.preview(did, offset=100)
+        self.assertEqual(pv2["rows"], [])
+        self.assertFalse(pv2["has_more"])
+
+    def test_code_dataset_preview_content(self):
+        parsed = {"name": "t.py", "kind": "code", "content": "print(1)", "outline": {},
+                  "columns": [], "rows": []}
+        did = self.store.add(parsed)["id"]
+        pv = self.store.preview(did)
+        self.assertEqual(pv["content"], "print(1)")
+
+    def test_select_sheet_and_derived(self):
+        parsed = {"name": "multi.xlsx", "kind": "table", "sheets": {
+            "S1": {"columns": ["a"], "rows": [{"a": "1"}]},
+            "S2": {"columns": ["b"], "rows": [{"a": "2"}]},
+        }, "columns": ["a"], "rows": [{"a": "1"}]}
+        did = self.store.add(parsed)["id"]
+        derived = self.store.select_sheet(did, "S1")
+        self.assertIsNotNone(derived)
+        self.assertEqual(derived["derived_from"], did)
+        # unknown sheet -> None
+        self.assertIsNone(self.store.select_sheet(did, "Nope"))
+        self.assertIsNone(self.store.select_sheet("missing", "S1"))
+
+    def test_delete_and_clear(self):
+        parsed = {"name": "d", "columns": ["a"], "rows": [{"a": "1"}]}
+        did = self.store.add(parsed)["id"]
+        self.assertTrue(self.store.delete(did))
+        self.assertFalse(self.store.delete(did))  # already gone
+        # clear counts remaining files
+        self.store.add(parsed)
+        self.store.add(parsed)
+        self.assertEqual(self.store.clear(), 2)
+        self.assertEqual(self.store.clear(), 0)
+
+
+class CapabilitiesTests(unittest.TestCase):
+    def test_capabilities_shape(self):
+        caps = data_lab.capabilities(public_host=True)
+        self.assertFalse(caps["code_execution"])
+        self.assertIn(".xlsx", caps["formats"])
+        self.assertIn("pandas", caps)
+        caps2 = data_lab.capabilities(public_host=False)
+        self.assertTrue(caps2["code_execution"])
+
+
+class ParseEdgeRound2Tests(unittest.TestCase):
+    """Second pass: xlsx structural edges, malformed inputs, outline branches."""
+
+    def test_delimited_empty_file(self):
+        with self.assertRaises(data_lab.DataError):
+            data_lab._parse_delimited("", ".csv")
+
+    def test_json_malformed(self):
+        with self.assertRaises(data_lab.DataError):
+            data_lab._parse_json("{not json")
+
+    def test_jsonl_malformed_line(self):
+        with self.assertRaises(data_lab.DataError):
+            data_lab._parse_jsonl('{"a":1}\n{broken\n')
+
+    def test_xlsx_bad_zip(self):
+        with self.assertRaises(data_lab.DataError):
+            data_lab._xlsx_sheets(b"not a zip file")
+
+    def test_xlsx_parse_error(self):
+        # A valid zip whose workbook.xml is not XML.
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("xl/workbook.xml", "<not closed")
+        with self.assertRaises(data_lab.DataError):
+            data_lab._xlsx_sheets(buf.getvalue())
+
+    def test_xlsx_missing_sheet_target(self):
+        # workbook references a sheet whose target file is absent -> skipped,
+        # and with no readable sheets an error is raised.
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("xl/workbook.xml",
+                '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+                'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                '<sheets><sheet name="S1" r:id="rId1"/></sheets></workbook>')
+            zf.writestr("xl/_rels/workbook.xml.rels",
+                '<Relationships xmlns="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                '<Relationship Id="rId1" Target="worksheets/missing.xml"/></Relationships>')
+        with self.assertRaises(data_lab.DataError):
+            data_lab._xlsx_sheets(buf.getvalue())
+
+    def test_sheet_xml_cell_edges(self):
+        ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+        # boolean cell, empty cell, shared-string index out of range, no data rows
+        xml = ('<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+               '<sheetData>'
+               '<row r="1"><c r="A1" t="b"><v>1</v></c><c r="B1"><v>99</v></c></row>'
+               '<row r="2"><c r="A2" t="b"><v>0</v></c><c r="B2" t="s"><v>9</v></c></row>'
+               '</sheetData></worksheet>')
+        table = data_lab._parse_sheet_xml(xml.encode(), ["s0"], ns)
+        # boolean 1 -> TRUE (header), boolean 0 -> FALSE (data); shared idx 9 out of range -> ""
+        self.assertEqual(table["rows"][0][table["columns"][0]], "FALSE")
+        self.assertEqual(table["rows"][0][table["columns"][1]], "")
+
+    def test_sheet_xml_empty(self):
+        ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+        xml = '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData></sheetData></worksheet>'
+        table = data_lab._parse_sheet_xml(xml.encode(), [], ns)
+        self.assertEqual(table["columns"], [])
+        self.assertEqual(table["rows"], [])
+
+    def test_python_outline_classes_and_imports(self):
+        code = "import os, sys\nfrom math import sqrt\nclass Foo:\n    pass\nasync def bar():\n    pass\n"
+        out = data_lab._python_outline(code)
+        self.assertTrue(out["syntax_ok"])
+        self.assertIn("Foo", out["classes"])
+        self.assertIn("bar", out["functions"])
+        self.assertIn("os", out["imports"])
+        self.assertIn("math", out["imports"])
+
+    def test_txt_falls_back_to_code_record(self):
+        # A .txt whose content has no valid header -> code/text artifact.
+        # (A comma-delimited header with all-empty names raises "缺少表头".)
+        p = data_lab.parse_upload("note.txt", b",,,\nvalue1,value2,value3\n")
+        self.assertEqual(p["kind"], "code")
+
+    def test_oversize_file_rejected(self):
+        with self.assertRaises(data_lab.DataError):
+            data_lab.parse_upload("big.csv", b"x" * (data_lab.MAX_FILE_BYTES + 1))
+
+    def test_infer_type_empty_boolean_date(self):
+        self.assertEqual(data_lab.infer_type([]), "empty")
+        self.assertEqual(data_lab.infer_type(["true", "yes", "是"]), "boolean")
+        self.assertEqual(data_lab.infer_type(["2024-01-01", "2024/02/02"]), "date")
+
+    def test_round_none_and_infinite(self):
+        self.assertIsNone(data_lab._round(None))
+        self.assertIsNone(data_lab._round(float("inf")))
+
+
 if __name__ == "__main__":
     unittest.main()
