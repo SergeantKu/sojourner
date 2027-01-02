@@ -35,6 +35,26 @@ class BuildSiteTests(unittest.TestCase):
             self.assertFalse((out / "data" / "auto_sft.jsonl").exists())
             self.assertFalse((out / "evolution" / "state.json").exists())
 
+    def test_build_overwrites_existing_out(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "site"
+            out.mkdir()
+            (out / "stale.txt").write_text("old", encoding="utf-8")
+            build_site.build(out)  # rmtree the stale dir, then rebuild
+            self.assertFalse((out / "stale.txt").exists())
+            self.assertTrue((out / "pyproject.toml").is_file())
+
+    def test_main_prints_summary_and_returns_zero(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            out = str(Path(tmp) / "site")
+            with mock.patch("builtins.print") as mprint:
+                self.assertEqual(build_site.main(["--out", out]), 0)
+            joined = " ".join(str(a) for c in mprint.call_args_list for a in c[0])
+            self.assertIn("files", joined)
+            self.assertIn("deploy with", joined)
+            self.assertTrue((Path(out) / "pyproject.toml").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()
