@@ -72,6 +72,59 @@ class SelfPlayTaskLoaderTests(unittest.TestCase):
             tasks = load_tasks(_args(tasks=str(empty)))
             self.assertEqual(tasks, [])
 
+    def test_grow_pool_persists_deduplicated_tasks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pool = Path(tmp) / "pool.jsonl"
+            args = _args(synthesize=True, seed=123, count=12, grow_pool=str(pool))
+            tasks = load_tasks(args)
+            # the loader returns the synthesised records ...
+            self.assertEqual(len(tasks), 12)
+            # ... and also persisted them to the growing pool.
+            self.assertTrue(pool.is_file())
+            from sojourner.task_pool import read_pool
+            persisted = read_pool(pool)
+            self.assertEqual(len(persisted), 12)
+            self.assertTrue(all("builder" in t and "difficulty" in t for t in persisted))
+
+    def test_grow_pool_dedupes_on_repeat(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pool = Path(tmp) / "pool.jsonl"
+            args = _args(synthesize=True, seed=123, count=8, grow_pool=str(pool))
+            load_tasks(args)
+            from sojourner.task_pool import read_pool
+            first_total = len(read_pool(pool))
+            # Same seed -> same tasks -> all duplicates on the second grow.
+            load_tasks(args)
+            self.assertEqual(len(read_pool(pool)), first_total)
+
+
+class SelfPlayMainTests(unittest.TestCase):
+    """The self-play entry point's early-exit branches (no model load).
+
+    ``main()`` validates ``--difficulty-weights`` JSON and rejects an empty
+    task set *before* loading a checkpoint, so those error paths are
+    verifiable offline by driving ``sys.argv``.
+    """
+
+    def _run_main(self, argv):
+        from unittest import mock
+        from train import self_play
+        import sys as _sys
+        with mock.patch.object(_sys, "argv", ["self_play.py"] + argv):
+            return self_play.main()
+
+    def test_invalid_difficulty_weights_json_returns_two(self):
+        code = self._run_main(["--local-model", "m",
+                               "--difficulty-weights", "{not json"])
+        self.assertEqual(code, 2)
+
+    def test_empty_tasks_returns_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            empty = Path(tmp) / "empty.jsonl"
+            empty.write_text("", encoding="utf-8")
+            code = self._run_main(["--local-model", "m", "--tasks", str(empty)])
+            self.assertEqual(code, 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
