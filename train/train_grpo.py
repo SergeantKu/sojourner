@@ -46,7 +46,7 @@ from sojourner.permissions import Policy  # noqa: E402
 from sojourner.task_pool import grow, read_pool  # noqa: E402
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="GRPO training loop for Sojourner")
     p.add_argument("--base", required=True, help="merged policy checkpoint (HF id or local path)")
     p.add_argument("--ref", default=None,
@@ -74,7 +74,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--full-ratio", action="store_true",
                    help="re-score rollouts with gradients to form the true importance ratio "
                         "(needs more VRAM; off by default so the honest ratio=1 fallback is used)")
-    return p.parse_args()
+    return p.parse_args(argv)
 
 
 def rollout_reward(llm, task: dict, workdir: Path, attempt: int,

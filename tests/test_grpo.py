@@ -277,5 +277,57 @@ class RolloutRewardTests(unittest.TestCase):
             self.assertIsNone(llm.scored_messages)
 
 
+class TrainGrpoMainTests(unittest.TestCase):
+    """The GRPO training-loop entry point, smoke-tested via --dry-run.
+
+    ``main()`` short-circuits on ``--dry-run`` *before* importing torch or
+    loading a model, so the loop's plan/exit code is verifiable offline — this
+    is exactly what CI will run. We also pin the argument defaults so the
+    documented flags can't silently drift.
+    """
+
+    def _run_main(self, argv):
+        from unittest import mock
+        from train.train_grpo import main
+        import sys as _sys
+        from io import StringIO
+        buf = StringIO()
+        with mock.patch.object(_sys, "argv", ["train_grpo.py"] + argv), \
+             mock.patch.object(_sys, "stdout", buf):
+            code = main()
+        return code, buf.getvalue()
+
+    def test_dry_run_exits_zero_without_model(self):
+        code, out = self._run_main(["--dry-run", "--base", "m", "--steps", "5"])
+        self.assertEqual(code, 0)
+        self.assertIn("dry-run", out)
+        self.assertIn("steps=5", out)
+
+    def test_dry_run_reports_kl_off_by_default(self):
+        code, out = self._run_main(["--dry-run", "--base", "m"])
+        self.assertEqual(code, 0)
+        self.assertIn("(KL off)", out)  # no --ref -> reference disabled
+
+    def test_parse_args_defaults(self):
+        from train.train_grpo import parse_args
+        args = parse_args(["--base", "m"])
+        self.assertEqual(args.group_size, 4)
+        self.assertEqual(args.batch_tasks, 4)
+        self.assertEqual(args.steps, 10)
+        self.assertAlmostEqual(args.clip_eps, 0.2)
+        self.assertAlmostEqual(args.kl_coef, 0.04)
+        self.assertFalse(args.dry_run)
+        self.assertFalse(args.full_ratio)
+
+    def test_parse_args_full_ratio_and_ref(self):
+        from train.train_grpo import parse_args
+        args = parse_args(["--base", "m"])
+        self.assertIsNone(args.ref)
+        self.assertFalse(args.full_ratio)  # honest default: ratio=1 fallback
+        args2 = parse_args(["--base", "m", "--full-ratio", "--ref", "r"])
+        self.assertTrue(args2.full_ratio)
+        self.assertEqual(args2.ref, "r")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
