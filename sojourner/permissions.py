@@ -87,7 +87,14 @@ class Decision:
 
 # (pattern, human-readable reason) - always denied, even in full tier.
 _DENY_RULES: list[tuple[re.Pattern, str]] = [
-    (re.compile(r"\brm\s+(?:-[a-z]+\s+)*(-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r)\b", re.I),
+    # Recursive + forced delete. rm's -r and -f may be combined (-rf/-fr/-Rf),
+    # separated (rm -r -f), or given long-form (rm --recursive --force); all
+    # are the same irreversible operation, so the rule matches the flags
+    # *individually* within the rm argument list instead of assuming one flag.
+    (re.compile(
+        r"\brm\b(?=\s+[^\r\n;&|]*?-[a-z]*r[a-z]*\b)"
+        r"(?=\s+[^\r\n;&|]*?-[a-z]*f[a-z]*\b)",
+        re.I),
      "recursive forced delete"),
     # Windows equivalents of recursive forced delete: del /s /q, rmdir /s /q,
     # erase. These are just as irreversible as rm -rf but live under a different

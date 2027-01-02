@@ -129,6 +129,41 @@ class ThreeTierDecisionTests(unittest.TestCase):
             d = p.evaluate("run_shell", {"command": command})
             self.assertNotEqual(d.layer, "denylist", command)
 
+    def test_rm_recursive_forced_variants_are_denied(self):
+        # rm -rf must be blocked however the -r and -f flags are spelled:
+        # combined, separated, or long-form. These all perform the same
+        # irreversible recursive forced delete, and the old rule only matched
+        # the combined -rf/-fr spelling (a full-tier bypass for "rm -r -f").
+        p = self._policy("full")
+        for command in (
+            "rm -rf /",
+            "rm -fr /",
+            "rm -Rf /",
+            "rm -r -f /",
+            "rm -f -r /",
+            "rm -r -f -i /",
+            "rm --recursive --force /",
+            "rm -rf x && rm -rf y",
+        ):
+            d = p.evaluate("run_shell", {"command": command})
+            self.assertEqual(d.action, "deny", command)
+            self.assertEqual(d.layer, "denylist", command)
+
+    def test_rm_nonrecursive_is_not_denied(self):
+        # Recursion-less rm (plain file delete, or only -r / only -f) is a
+        # normal tier decision, and lookalike words (grep, prm) must not match.
+        p = self._policy("full")
+        for command in (
+            "rm file.txt",
+            "rm -r folder",
+            "rm -f file.txt",
+            "rm *.tmp",
+            "grep -rf pattern x",
+            "prm -rf /",
+        ):
+            d = p.evaluate("run_shell", {"command": command})
+            self.assertNotEqual(d.layer, "denylist", command)
+
     def test_readonly_allowlist_rejects_command_chains(self):
         # A read-only command prefix must not let a trailing mutating command
         # (chained via ; / && / || / | / & / redirection) slip through the
