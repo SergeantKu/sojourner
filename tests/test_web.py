@@ -414,6 +414,54 @@ class HttpTests(unittest.TestCase):
             urllib.request.urlopen(req, timeout=10)
         self.assertEqual(ctx.exception.code, 400)
 
+    def _expect_error(self, method, path, code, body=None):
+        req = urllib.request.Request(self.base + path, data=body, method=method)
+        if body is not None:
+            req.add_header("Content-Type", "application/json")
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=10)
+        self.assertEqual(ctx.exception.code, code, f"{method} {path}")
+
+    def test_unknown_paths_return_404(self):
+        self._expect_error("GET", "/no/such/route", 404)
+        self._expect_error("POST", "/api/nope", 404, b"{}")
+
+    def test_chat_empty_messages_is_400(self):
+        self._expect_error("POST", "/api/chat", 400, b'{"messages": [], "stream": false}')
+        self._expect_error("POST", "/api/chat", 400, b'{"messages": "not-a-list", "stream": false}')
+
+    def test_conversation_get_404(self):
+        self._expect_error("GET", "/api/conversations/does-not-exist", 404)
+
+    def test_evolution_job_get_404(self):
+        self._expect_error("GET", "/api/evolution/jobs/no-such-job", 404)
+
+    def test_evolution_stream_404(self):
+        self._expect_error("GET", "/api/evolution/stream?job=no-such-job", 404)
+
+    def test_evolution_cancel_404(self):
+        self._expect_error("POST", "/api/evolution/jobs/no-such-job/cancel", 404, b"{}")
+
+    def test_data_paste_non_string_content_400(self):
+        self._expect_error("POST", "/api/data/paste", 400,
+                           b'{"name": "x.txt", "content": 123}')
+
+    def test_data_run_without_dataset_runs_on_empty_frame(self):
+        # dataset_id omitted -> empty columns/rows, code still runs (returns 200).
+        s, body, _ = self._post("/api/data/run", {"code": "result = 1 + 1"})
+        self.assertEqual(s, 200)
+        run = json.loads(body)["run"]
+        self.assertFalse(run.get("error"))
+
+    def test_data_dataset_unknown_action_404(self):
+        # Upload a dataset, then hit its action endpoint with an unknown action.
+        s, body, _ = self._post("/api/data/paste", {"name": "d.csv", "content": "a,b\n1,2\n"})
+        did = json.loads(body)["dataset"]["id"]
+        self._expect_error("POST", f"/api/data/datasets/{did}/bogus", 404, b'{}')
+
+    def test_data_dataset_get_404(self):
+        self._expect_error("GET", "/api/data/datasets/no-such-id", 404)
+
 
 class EvolutionCommandTests(unittest.TestCase):
     def test_command_clamps_options_and_device(self):
@@ -1070,6 +1118,208 @@ class PureFunctionEdgeTests(unittest.TestCase):
         self.assertEqual(req.headers["Authorization"], "Bearer secret")
         with self.assertRaises(ValueError):
             server._upstream_call("file:///etc/passwd", "", {})
+
+
+class HandlerMethodTests(unittest.TestCase):
+    """Host/origin/token/gate/body logic of WebHandler, exercised without a socket.
+
+    The handler is instantiated via __new__ (bypassing BaseHTTPRequestHandler.__init__,
+    which needs a real socket) and its pure judgement methods are driven by setting
+    ``headers`` / ``path`` / ``public_host`` directly. I/O methods (send_response,
+    send_header, end_headers, wfile) are stubbed with mocks where needed.
+    """
+
+    @staticmethod
+    def _handler(**kw):
+        from email.message import Message
+        h = server.WebHandler.__new__(server.WebHandler)
+        h.headers = Message()
+        h.path = "/"
+        h.public_host = False
+        h._head_only = False
+        for k, v in kw.items():
+            setattr(h, k, v)
+        return h
+
+    def test_host_ok_no_host_header(self):
+        h = self._handler()
+        # no Host header -> permissive (HTTP/1.0 path)
+        self.assertTrue(h._host_ok())
+
+    def test_host_ok_loopback_variants(self):
+        for host in ("127.0.0.1", "localhost", "::1", "127.0.0.1:8766", "[::1]:8766"):
+            h = self._handler()
+            h.headers["Host"] = host
+            self.assertTrue(h._host_ok(), host)
+
+    def test_host_ok_no_allowed_config_permissive(self):
+        from unittest import mock
+        # no DOMAIN / SOJOURNER_ALLOWED_HOSTS -> permissive
+        with mock.patch.object(server, "DOMAIN", ""), \
+             mock.patch.dict("os.environ", {}, clear=False):
+            h = self._handler()
+            h.headers["Host"] = "anything.example"
+            self.assertTrue(h._host_ok())
+
+    def test_host_ok_allowed_list_match_and_reject(self):
+        from unittest import mock
+        with mock.patch.object(server, "DOMAIN", "sojourner-ai.com"):
+            ok = self._handler()
+            ok.headers["Host"] = "sojourner-ai.com"
+            self.assertTrue(ok._host_ok())
+            bad = self._handler()
+            bad.headers["Host"] = "evil.example.com"
+            self.assertFalse(bad._host_ok())
+
+    def test_same_origin_sec_fetch_site_rejected(self):
+        h = self._handler()
+        h.headers["Sec-Fetch-Site"] = "cross-site"
+        self.assertFalse(h._same_origin())
+
+    def test_same_origin_sec_fetch_site_ok(self):
+        for site in ("same-origin", "none"):
+            h = self._handler()
+            h.headers["Sec-Fetch-Site"] = site
+            self.assertTrue(h._same_origin())
+
+    def test_same_origin_origin_without_host(self):
+        h = self._handler()
+        h.headers["Origin"] = "http://evil.example"
+        # no Host header -> rejected (cannot match origin)
+        self.assertFalse(h._same_origin())
+
+    def test_same_origin_origin_mismatch(self):
+        h = self._handler()
+        h.headers["Origin"] = "http://evil.example"
+        h.headers["Host"] = "good.example"
+        self.assertFalse(h._same_origin())
+
+    def test_same_origin_origin_match(self):
+        h = self._handler()
+        h.headers["Origin"] = "http://good.example"
+        h.headers["Host"] = "good.example"
+        self.assertTrue(h._same_origin())
+
+    def test_same_origin_forwarded_host_trusted_on_loopback(self):
+        h = self._handler()
+        h.headers["Origin"] = "https://public.example"
+        h.headers["Host"] = "127.0.0.1:8766"
+        h.headers["X-Forwarded-Host"] = "public.example"
+        self.assertTrue(h._same_origin())
+
+    def test_same_origin_forwarded_host_ignored_when_not_loopback(self):
+        h = self._handler()
+        h.headers["Origin"] = "https://public.example"
+        h.headers["Host"] = "attacker.example"
+        h.headers["X-Forwarded-Host"] = "public.example"
+        self.assertFalse(h._same_origin())
+
+    def test_token_ok_no_auth_needed(self):
+        h = self._handler()  # public_host=False -> auth not required
+        self.assertTrue(h._token_ok())
+
+    def test_extract_token_header_and_cookie(self):
+        h = self._handler()
+        h.headers["X-Sojourner-Token"] = " secret "
+        self.assertEqual(h._extract_token(), "secret")
+        h2 = self._handler()
+        h2.headers["Cookie"] = f"{server.ACCESS_TOKEN_COOKIE}=fromcookie; other=1"
+        self.assertEqual(h2._extract_token(), "fromcookie")
+        h3 = self._handler()
+        self.assertEqual(h3._extract_token(), "")
+
+    def test_auth_required_only_with_token_and_public(self):
+        from unittest import mock
+        with mock.patch.object(server, "ACCESS_TOKEN", "tok"):
+            self.assertFalse(self._handler(public_host=False)._auth_required())
+            self.assertTrue(self._handler(public_host=True)._auth_required())
+        with mock.patch.object(server, "ACCESS_TOKEN", ""):
+            self.assertFalse(self._handler(public_host=True)._auth_required())
+
+    def test_token_ok_matches_when_public(self):
+        from unittest import mock
+        with mock.patch.object(server, "ACCESS_TOKEN", "tok"):
+            good = self._handler(public_host=True)
+            good.headers["X-Sojourner-Token"] = "tok"
+            self.assertTrue(good._token_ok())
+            bad = self._handler(public_host=True)
+            bad.headers["X-Sojourner-Token"] = "wrong"
+            self.assertFalse(bad._token_ok())
+
+    def test_gate_serves_html_form(self):
+        from unittest import mock
+        h = self._handler()
+        h.wfile = mock.Mock()
+        h.send_response = mock.Mock()
+        h.send_header = mock.Mock()
+        h.end_headers = mock.Mock()
+        h._gate()
+        h.send_response.assert_called_once_with(200)
+        # body was an HTML page containing the token form
+        body = h.wfile.write.call_args[0][0]
+        self.assertIn("访问验证".encode("utf-8"), body)
+        self.assertIn(server.ACCESS_TOKEN_COOKIE.encode(), body)
+
+    def test_rate_limited_unknown_bucket_false(self):
+        h = self._handler()
+        self.assertFalse(h._rate_limited("no-such-bucket"))
+
+    def test_body_invalid_content_length(self):
+        from unittest import mock
+        h = self._handler()
+        h.headers["Content-Length"] = "not-a-number"
+        h.rfile = mock.Mock()
+        with self.assertRaises(ValueError):
+            h._body()
+
+    def test_body_negative_and_oversize(self):
+        from unittest import mock
+        h = self._handler()
+        h.headers["Content-Length"] = "-5"
+        h.rfile = mock.Mock()
+        with self.assertRaises(ValueError):
+            h._body()
+        h2 = self._handler()
+        h2.headers["Content-Length"] = str(server.MAX_BODY + 1)
+        h2.rfile = mock.Mock()
+        with self.assertRaises(ValueError):
+            h2._body()
+
+    def test_body_rejects_json_constant_and_non_dict(self):
+        from unittest import mock
+        import io as _io
+        h = self._handler()
+        h.headers["Content-Length"] = "4"
+        h.rfile = _io.BytesIO(b"NaN\n")
+        with self.assertRaises(ValueError):
+            h._body()
+        h2 = self._handler()
+        h2.headers["Content-Length"] = "5"
+        h2.rfile = _io.BytesIO(b"[1,2]\n")
+        with self.assertRaises(ValueError):
+            h2._body()
+
+    def test_path_strips_trailing_slash(self):
+        h = self._handler()
+        h.path = "/api/health/"
+        self.assertEqual(h._path(), "/api/health")
+
+    def test_options_success_and_rejections(self):
+        from unittest import mock
+        # cross-origin -> 403 (Host is loopback so _host_ok passes first)
+        h = self._handler()
+        h.headers["Origin"] = "http://evil.example"
+        h.headers["Host"] = "127.0.0.1:8766"
+        h.send_response = mock.Mock(); h.send_header = mock.Mock(); h.end_headers = mock.Mock()
+        h._err = mock.Mock()
+        h.do_OPTIONS()
+        h._err.assert_called_once_with(403, "cross-origin request forbidden")
+
+        # clean -> 204
+        h2 = self._handler()
+        h2.send_response = mock.Mock(); h2.send_header = mock.Mock(); h2.end_headers = mock.Mock()
+        h2.do_OPTIONS()
+        h2.send_response.assert_called_once_with(204)
 
 
 if __name__ == "__main__":
