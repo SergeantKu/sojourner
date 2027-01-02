@@ -87,7 +87,10 @@ def grpo_loss(logprobs: Sequence[float], old_logprobs: Sequence[float],
             # Index by position, not a separate counter, so a reference list
             # shorter than the rollout list degrades to "no KL" for the
             # missing entries instead of raising an IndexError mid-step.
-            if idx < len(refs):
+            # A ``None`` element (the reference could not be scored for that
+            # rollout) likewise contributes zero KL, matching the "reference
+            # unavailable" semantics of the training loop.
+            if idx < len(refs) and refs[idx] is not None:
                 ref = refs[idx]
                 log_ratio = ref - p
                 kl = math.exp(log_ratio) - log_ratio - 1.0

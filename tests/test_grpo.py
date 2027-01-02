@@ -81,6 +81,17 @@ class LossTests(unittest.TestCase):
         no_kl = grpo_loss([-1.0], [-1.0], [1.0], kl_coef=1.0)
         self.assertAlmostEqual(no_kl, -1.0, places=9)
 
+    def test_none_ref_entry_degrades_to_zero_kl(self):
+        # A None element inside the reference list (reference unscored for that
+        # rollout) must contribute zero KL, not raise TypeError.
+        with_none = grpo_loss([-1.0, -0.5], [-1.0, -1.0], [1.0, -1.0],
+                              kl_coef=1.0, ref_logprobs=[-1.0, None])
+        # Equivalent: ref == p for the None position (KL 0 there), same as a
+        # ref value equal to that token's logprob.
+        expected = grpo_loss([-1.0, -0.5], [-1.0, -1.0], [1.0, -1.0],
+                             kl_coef=1.0, ref_logprobs=[-1.0, -0.5])
+        self.assertAlmostEqual(with_none, expected, places=9)
+
 
 class TorchLossTests(unittest.TestCase):
     def test_matches_scalar_and_backprops(self):
