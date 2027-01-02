@@ -55,8 +55,17 @@ def _read_file(ctx: ToolContext, path: str, start_line: int = 1,
     lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
     if not lines:
         return ToolResult(True, "(empty file)")
-    start = max(1, int(start_line))
-    end = len(lines) if end_line is None else min(len(lines), int(end_line))
+    # The model may pass non-integer or string line numbers; fail with a
+    # friendly message instead of leaking a ValueError that the model cannot
+    # act on ("invalid literal for int()..." is useless as a repair hint).
+    try:
+        start = int(start_line)
+        end = len(lines) if end_line is None else int(end_line)
+    except (TypeError, ValueError):
+        return ToolResult(False, f"start_line/end_line must be integers, got "
+                                 f"{start_line!r}/{end_line!r}")
+    start = max(1, start)
+    end = len(lines) if end_line is None else min(len(lines), end)
     if start > end:
         return ToolResult(False, f"invalid range {start}-{end} (file has {len(lines)} lines)")
     body = "\n".join(f"{no:>5}| {lines[no - 1]}" for no in range(start, end + 1))

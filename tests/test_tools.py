@@ -116,6 +116,21 @@ class ToolTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("invalid range", result.output)
 
+    def test_read_non_integer_line_numbers_fail_gracefully(self):
+        # The model may emit string or malformed line numbers; they must yield a
+        # friendly, actionable error rather than a leaked ValueError.
+        (self.ws / "a.txt").write_text("one\ntwo\nthree\n", encoding="utf-8")
+        result = execute("read_file", {"path": "a.txt", "start_line": "abc"}, self.ctx)
+        self.assertFalse(result.ok)
+        self.assertIn("must be integers", result.output)
+        result = execute("read_file", {"path": "a.txt", "start_line": 1, "end_line": "xyz"}, self.ctx)
+        self.assertFalse(result.ok)
+        self.assertIn("must be integers", result.output)
+        # A numeric string still works (models often pass "3" not 3).
+        result = execute("read_file", {"path": "a.txt", "start_line": "2", "end_line": "3"}, self.ctx)
+        self.assertTrue(result.ok)
+        self.assertIn("two", result.output)
+
     def test_read_range_clamps_to_file_end(self):
         (self.ws / "a.txt").write_text("one\ntwo\nthree\n", encoding="utf-8")
         result = execute("read_file", {"path": "a.txt", "start_line": 2, "end_line": 999}, self.ctx)
