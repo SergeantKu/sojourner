@@ -647,6 +647,19 @@ class ApplyOpsBranchTests(unittest.TestCase):
         with self.assertRaises(data_lab.DataError):
             data_lab.apply_ops(["v"], [{"v": "x"}, {"v": "y"}], [{"op": "normalize", "column": "v"}])
 
+    def test_normalize_minmax_and_missing_column(self):
+        # minmax mode maps the range [lo, hi] to [0, 1].
+        c, r, _ = data_lab.apply_ops(["v"], [{"v": "10"}, {"v": "20"}, {"v": "30"}],
+                                     [{"op": "normalize", "column": "v", "mode": "minmax"}])
+        self.assertEqual([x["v"] for x in r], ["0.0", "0.5", "1.0"])
+        # A constant column (span == 0) normalizes to 0.0 instead of dividing by zero.
+        c, r, _ = data_lab.apply_ops(["v"], [{"v": "5"}, {"v": "5"}],
+                                     [{"op": "normalize", "column": "v", "mode": "minmax"}])
+        self.assertEqual([x["v"] for x in r], ["0.0", "0.0"])
+        # A missing column raises.
+        with self.assertRaises(data_lab.DataError):
+            data_lab.apply_ops(["v"], [{"v": "1"}], [{"op": "normalize", "column": "nope"}])
+
     def test_clip_outliers_insufficient_sample(self):
         with self.assertRaises(data_lab.DataError):
             data_lab.apply_ops(["v"], [{"v": "10"}], [{"op": "clip_outliers", "column": "v"}])
@@ -727,6 +740,22 @@ class AnalyzeBranchTests(unittest.TestCase):
         self.assertEqual(a["overview"]["duplicate_rows"], 1)
         self.assertTrue(any("重复" in i["text"] for i in a["quality_issues"]))
 
+    def test_high_missing_and_outlier_issues(self):
+        # A column with >= 20% missing triggers the "缺失率" warn issue.
+        cols = ["sparse", "num"]
+        rows = [
+            {"sparse": "x", "num": "1"},
+            {"sparse": "", "num": "2"},
+            {"sparse": "", "num": "3"},
+            {"sparse": "", "num": "4"},
+            {"sparse": "", "num": "100"},  # outlier vs 1..4
+        ]
+        a = data_lab.analyze(cols, rows)
+        texts = [i["text"] for i in a["quality_issues"]]
+        self.assertTrue(any("缺失率" in t for t in texts), texts)
+        # The numeric column has an IQR outlier (100), triggering the 异常值 issue.
+        self.assertTrue(any("异常值" in t for t in texts), texts)
+
 
 class ValidateCodeBranchTests(unittest.TestCase):
     def test_empty_and_oversize(self):
@@ -762,6 +791,17 @@ class RunPythonBranchTests(unittest.TestCase):
     def test_disabled_raises(self):
         with self.assertRaises(PermissionError):
             data_lab.run_python("result = 1", ["a"], [{"a": "1"}], enabled=False)
+
+    def test_json_safe_strips_nonfinite(self):
+        # _json_safe keeps JSON-serializable values and maps NaN/Inf (which
+        # json.dumps(..., allow_nan=False) rejects) to None so the result survives
+        # the marker protocol without a serialization crash.
+        self.assertEqual(data_lab._json_safe({"a": 1}), {"a": 1})
+        self.assertEqual(data_lab._json_safe([1, 2, 3]), [1, 2, 3])
+        self.assertEqual(data_lab._json_safe("text"), "text")
+        self.assertIsNone(data_lab._json_safe(float("nan")))
+        self.assertIsNone(data_lab._json_safe(float("inf")))
+        self.assertIsNone(data_lab._json_safe({"a": float("nan")}))
 
     def test_dict_result_and_error(self):
         cols = ["a"]
