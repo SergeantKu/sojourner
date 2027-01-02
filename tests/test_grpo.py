@@ -81,5 +81,74 @@ class TorchLossTests(unittest.TestCase):
         self.assertEqual(p.grad.shape, p.shape)
 
 
+class TrainGrpoUpdateTests(unittest.TestCase):
+    """Offline tests for the GRPO training-loop update (no model, no GPU).
+
+    ``grpo_update`` lives in ``train/train_grpo.py`` and drives the real policy
+    step; here we exercise its two-stage importance-ratio semantics with a
+    no-op optimizer so the maths stays verifiable without loading a model.
+    """
+
+    class _NoOpOpt:
+        def zero_grad(self):
+            pass
+
+        def step(self):
+            pass
+
+    def _groups(self):
+        # Two task groups whose within-group rewards differ, so advantages are
+        # non-degenerate; the second group is the "easy" pass and the first the
+        # "hard" fail, giving a cross-group gradient once merged.
+        g1 = [{"reward": 1.0, "logprob": -1.0}, {"reward": 0.0, "logprob": -1.1}]
+        g2 = [{"reward": 1.0, "logprob": -0.8}, {"reward": 0.0, "logprob": -0.9}]
+        return [g1, g2]
+
+    def test_full_ratio_is_nonzero(self):
+        from train.train_grpo import grpo_update
+        # new log-probs differ from old -> ratio != 1 -> non-zero loss.
+        new_logprobs = [[-1.3, -0.8], [-1.0, -1.2]]
+        loss = grpo_update(self._groups(), self._NoOpOpt(), 0.2, 0.0, None,
+                           new_logprobs=new_logprobs)
+        self.assertNotEqual(loss, 0.0)
+
+    def test_degraded_ratio_is_honest(self):
+        from train.train_grpo import grpo_update
+        # No new log-probs -> ratio == 1; the merged advantage is zero-mean so
+        # the surrogate cancels to 0.0. This documents the honest fallback.
+        loss = grpo_update(self._groups(), self._NoOpOpt(), 0.2, 0.0, None)
+        self.assertEqual(loss, 0.0)
+
+    def test_kl_raises_loss(self):
+        from train.train_grpo import grpo_update
+        new_logprobs = [[-1.3, -0.8], [-1.0, -1.2]]
+        ref_logprobs = [[-0.95, -1.05], [-0.75, -0.85]]
+        no_kl = grpo_update(self._groups(), self._NoOpOpt(), 0.2, 0.0, None,
+                            new_logprobs=new_logprobs)
+        with_kl = grpo_update(self._groups(), self._NoOpOpt(), 0.2, 0.04,
+                              ref_logprobs, new_logprobs=new_logprobs)
+        self.assertGreater(with_kl, no_kl)
+
+    def test_empty_usable_is_safe(self):
+        from train.train_grpo import grpo_update
+        loss = grpo_update([[{"reward": 1.0, "logprob": None}]], self._NoOpOpt(),
+                           0.2, 0.0, None)
+        self.assertEqual(loss, 0.0)
+
+
+class ScoreSequenceValidationTests(unittest.TestCase):
+    """The log-prob scorer rejects non-assistant final turns without a model."""
+
+    def test_requires_assistant_final_message(self):
+        from sojourner.local_hf import LocalHFLLM
+        # We never load a model: the validation fires before any forward pass.
+        # Build a bare instance by bypassing __init__ (no torch/model touched).
+        instance = object.__new__(LocalHFLLM)
+        with self.assertRaises(ValueError):
+            instance.score_sequence([])
+        with self.assertRaises(ValueError):
+            instance.score_sequence([{"role": "user", "content": "hi"}])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

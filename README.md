@@ -21,7 +21,7 @@ DeepSeek open-weight models. Small enough to train on a 6GB GTX 1060, clean enou
 | 项目状态 | |
 | --- | --- |
 | 在线站点 | **https://sojourner-ai.com**（Cloudflare Tunnel，已上线） |
-| 离线单测 | 252 项，全部通过（无需 API / GPU） |
+| 离线单测 | 257 项，全部通过（无需 API / GPU） |
 | 作者 | Shaojun Gu |
 | 许可证 | MIT（代码、SFT 数据、适配器权重） |
 | 实测训练 | 1.5B 底座 + LoRA，GTX 1060 6GB，84 步 / 16.8 分钟 |
@@ -120,6 +120,7 @@ sojourner/
 │   └── auto_sft.jsonl    #   自进化累积的、经环境校验通过的轨迹
 ├── train/
 │   ├── train_lora.py     # LoRA / QLoRA SFT 训练脚本（支持 --merge / --val-ratio / --assistant-only / 早停）
+│   ├── train_grpo.py     # GRPO 强化学习训练环（任务池取题 → 组 rollout → checks 奖励 → 策略梯度）
 │   ├── eval_agent.py     # 种子任务端到端评测（产物/命令检查，支持 --local-model）
 │   └── self_play.py      # 本地模型做题 + 自动校验筛选（只保留通过轨迹；支持 --synthesize 复用 9 类任务生成器）
 ├── assets/
@@ -132,7 +133,7 @@ sojourner/
 ├── scripts/
 │   └── publish_github.py # 一键创建公开 GitHub 仓库并推送（需自己的 token）
 ├── evolution/           # 自进化状态、逐轮历史与产物（git 忽略）
-├── tests/                # 252 项离线单测（脚本化假模型，无需 API / GPU）
+├── tests/                # 257 项离线单测（脚本化假模型，无需 API / GPU）
 ├── MODEL_CARD.md         # Sojourner-1.5B 模型卡
 ├── CONTRIBUTING.md       # 贡献指南
 ├── pyproject.toml        # 可安装包定义（core 零依赖，train 为可选依赖组）
@@ -430,6 +431,27 @@ loss = grpo_loss(logprobs, old_logprobs, advantage, ref_logprobs=ref_logprobs)
 - 这是**降级、可跑的 GRPO 数学核心**，不是依赖 `trl` 的 `GRPOTrainer` 全流程；标准 GRPO 每组 8 个 rollout + 两份模型（策略 + 参考）在 6GB GTX1060 上物理跑不动，本模块把「组内相对归一化 + clipped 目标 + KL 正则」这层精髓做成可单测、可复用的纯函数，供后续在更大显存上接完整训练步。
 - 奖励完全来自环境（`checks.py`），无外部教师模型，无自评自夸；组内相对意味着「比同组其它 rollout 更好」才拿到正 advantage，而非绝对分数。
 - 奖励信号仍是「产物校验通过 / 命令退出码」这类窄域客观信号，与自进化闭环一致，不会凭空产生新能力。
+
+### 训练环脚本 `train/train_grpo.py`
+
+把 GRPO 数学接到真实策略上，走「取任务 → 采样组 rollout → 环境奖励 → 组内归一 → 策略梯度」的完整链路：
+
+```bash
+# 冒烟测试（不加载模型，只打印计划）
+python train/train_grpo.py --base checkpoints/sojourner-lora-merged --dry-run
+
+# 真实训练（需要 GPU；任务池为空会自动合成）
+python train/train_grpo.py \
+    --base checkpoints/sojourner-lora-merged \
+    --pool data/task_pool.jsonl --group-size 4 --batch-tasks 4 --steps 10 \
+    --out checkpoints/sojourner-grpo
+```
+
+重要语义（两阶段 ratio）：
+
+- GRPO 的 advantage 是**组内** z-score，单个任务组的 advantage 均值为 0，因此脚本会把 `--batch-tasks` 个任务组**合并**后一起更新，才能得到非退化的梯度。
+- 完整的 GRPO 需要「采样时冻结 `log π_old`、更新时带梯度重算 `log π_new` 得 `ratio = exp(Δ)`」。默认（小显存）走**诚实降级**：`ratio = 1`，梯度只来自符号化的 advantage（方向正确、但缺少重要性加权）。加 `--full-ratio` 才会用 `LocalHFLLM.score_sequence(..., grad=True)` 重新评分形成真正的 importance ratio——这一步需要更多显存（输入梯度）。
+- 参考模型 `--ref` 可选；不传则 KL 项关闭。
 
 ## 持久化任务池（SFT / 自博弈 / RL 三方共用）
 

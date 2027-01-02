@@ -124,3 +124,68 @@ class LocalHFLLM(ChatModel):
                 if calls:  # first candidate with a valid tool call is good enough
                     break
             return pick_best(responses)
+
+    def score_sequence(self, messages: list[dict], grad: bool = False):
+        """Mean log-prob of the final assistant turn under the current policy.
+
+        GRPO needs ``log pi(a | s)`` for each rollout to compute the importance
+        ratio ``exp(log pi - log pi_old)``. The final message is the assistant
+        output to score; everything before it is the prompt. We re-render the
+        transcript via the native format, locate the final trainable (assistant)
+        segment, and average the log-probability of its tokens as predicted by
+        the preceding prompt — the same objective SFT optimises.
+
+        With ``grad=False`` (default) the forward pass runs under ``no_grad`` and
+        a Python ``float`` is returned: this is the *behaviour-policy* log-prob
+        ``log pi_old`` captured at sampling time, and it is cheap/thread-safe.
+
+        With ``grad=True`` the forward pass keeps gradients and a ``torch`` scalar
+        is returned: this is the *current-policy* log-prob ``log pi_new`` used to
+        form the ratio ``exp(log pi_new - log pi_old)``. It requires more VRAM
+        (input gradients) and is only meaningful during an RL update step.
+
+        Raises ``ValueError`` if the final message is not an assistant turn.
+        """
+        if not messages or messages[-1].get("role") != "assistant":
+            raise ValueError("score_sequence requires the final message to be an assistant turn")
+
+        from .native_format import render_segments
+
+        segments = render_segments(messages)
+        # Prompt = everything except the final trainable (assistant) segment.
+        target_text = ""
+        prompt_text = ""
+        saw_assistant = False
+        for text, trainable in segments:
+            if not trainable:
+                prompt_text += text
+            else:
+                # Only the *last* assistant segment is the target; earlier ones
+                # are part of the conditioning context.
+                if saw_assistant:
+                    prompt_text += target_text
+                saw_assistant = True
+                target_text = text
+
+        prompt_ids = self.tokenizer(prompt_text, add_special_tokens=False)["input_ids"]
+        target_ids = self.tokenizer(target_text, add_special_tokens=False)["input_ids"]
+        if not target_ids:
+            return self.torch.tensor(0.0, requires_grad=grad) if grad else 0.0
+        full_ids = prompt_ids + target_ids
+        ctx = self.torch.enable_grad() if grad else self.torch.no_grad()
+        with self._infer_lock, ctx:
+            logits = self.net(
+                self.torch.tensor([full_ids], device=self.net.device)).logits[0]
+        # logits[t] predicts token at position t+1; score target tokens against
+        # the positions just before them.
+        log_probs = []
+        for i, tok in enumerate(target_ids):
+            pos = len(prompt_ids) + i - 1
+            if pos < 0:
+                continue
+            lp = self.torch.log_softmax(logits[pos], dim=-1)[tok]
+            log_probs.append(lp)
+        if not log_probs:
+            return self.torch.tensor(0.0, requires_grad=grad) if grad else 0.0
+        mean_lp = sum(log_probs) / len(log_probs)
+        return mean_lp if grad else float(mean_lp.detach())
