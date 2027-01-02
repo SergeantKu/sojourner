@@ -202,6 +202,79 @@ class ServeTests(unittest.TestCase):
                          "hello stream")
         self.assertEqual(chunks[-1]["choices"][0]["finish_reason"], "stop")
 
+    def test_stream_with_reasoning_emits_thinking_chunks_first(self):
+        # With deep_think, the SSE stream emits reasoning_content chunks before
+        # the content chunks, so clients see the thinking trace then the answer.
+        resp = LLMResponse(content="answer", reasoning="thinking")
+        self.start(resp)
+        body = json.dumps({"messages": [{"role": "user", "content": "hi"}],
+                           "stream": True, "deep_think": True}).encode()
+        req = urllib.request.Request(self.base + "/v1/chat/completions", data=body,
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            raw = r.read().decode("utf-8")
+        events = [l[5:].strip() for l in raw.splitlines() if l.startswith("data:")]
+        chunks = [json.loads(e) for e in events[:-1]]
+        deltas = [c["choices"][0]["delta"] for c in chunks]
+        reasoning = "".join(d.get("reasoning_content") or "" for d in deltas)
+        content = "".join(d.get("content") or "" for d in deltas)
+        self.assertEqual(reasoning, "thinking")
+        self.assertEqual(content, "answer")
+        # reasoning chunks appear before content chunks
+        first_reasoning = next(i for i, d in enumerate(deltas) if "reasoning_content" in d)
+        first_content = next(i for i, d in enumerate(deltas) if "content" in d)
+        self.assertLess(first_reasoning, first_content)
+
+    def test_options_preflight_returns_cors_headers(self):
+        self.start(LLMResponse(content="ok"))
+        req = urllib.request.Request(self.base + "/v1/chat/completions", method="OPTIONS")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            self.assertEqual(resp.status, 204)
+            self.assertIn("Access-Control-Allow-Origin", resp.headers)
+            self.assertIn("Access-Control-Allow-Methods", resp.headers)
+
+    def test_drain_body_ignores_non_numeric_content_length(self):
+        # A malformed "Content-Length: abc" must not crash the drain: it clamps
+        # to 0 and drains nothing. Exercised at the handler level.
+        from sojourner.serve import SojournerHandler
+
+        h = SojournerHandler.__new__(SojournerHandler)
+
+        class FakeHeaders(dict):
+            def get(self, key, default=None):
+                return dict.__getitem__(self, key) if key in self else default
+
+        h.headers = FakeHeaders({"Content-Length": "abc"})
+        # int("abc") raises ValueError -> length clamped to 0 -> no read.
+        # rfile is never touched, so this must not raise and must not read.
+        h._drain_body()
+
+    def test_drain_body_stops_on_truncated_stream(self):
+        # When the client closes mid-body (rfile.read returns b""), the drain
+        # loop must break instead of spinning forever on a short read.
+        from sojourner.serve import SojournerHandler
+
+        h = SojournerHandler.__new__(SojournerHandler)
+
+        class FakeHeaders(dict):
+            def get(self, key, default=None):
+                return dict.__getitem__(self, key) if key in self else default
+
+        class FakeRfile:
+            def __init__(self):
+                self.calls = 0
+
+            def read(self, n):
+                self.calls += 1
+                return b""  # simulate a closed/truncated connection
+
+        h.headers = FakeHeaders({"Content-Length": "100"})
+        rfile = FakeRfile()
+        h.rfile = rfile
+        h._drain_body()
+        # It read once, got nothing, and stopped (did not loop forever).
+        self.assertEqual(rfile.calls, 1)
+
     def test_make_completion_with_and_without_calls(self):
         plain = make_completion(LLMResponse(content=""), "m")
         self.assertEqual(plain["choices"][0]["message"]["content"], "")

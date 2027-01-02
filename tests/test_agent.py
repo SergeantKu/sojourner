@@ -160,6 +160,43 @@ class AgentTests(unittest.TestCase):
         self.assertIn("step budget", result.final)
         self.assertEqual(export_sft(self.traces, self.root / "sft.jsonl"), 0)
 
+    def test_model_call_failure_is_recorded_and_not_crash(self):
+        # If the model backend raises, the run must stop cleanly with a clear
+        # final message and an "error" trace event — never propagate the crash.
+        class BoomLLM(ChatModel):
+            model = "boom"
+
+            def chat(self, messages, tools=None, temperature=0.2):
+                raise RuntimeError("backend offline")
+
+        agent = Agent(BoomLLM(), self.ws, policy=Policy(self.ws, "auto"),
+                      trace_dir=self.traces)
+        result = agent.run("anything")
+        self.assertFalse(result.success)
+        self.assertIn("model call failed", result.final)
+        self.assertIn("backend offline", result.final)
+        # The error was written to the trace as an explicit event.
+        trace = Path(result.trace_path).read_text(encoding="utf-8")
+        self.assertIn('"type": "error"', trace)
+        self.assertIn("backend offline", trace)
+
+    def test_empty_reply_is_an_honest_placeholder_success(self):
+        # A model that answers with neither content nor tool calls still
+        # terminates (success=True) but the final is a clear placeholder, not a
+        # silent empty string that could read as a fabricated answer.
+        llm = ScriptedLLM([LLMResponse(content="", tool_calls=[])])
+        result = self.make_agent(llm).run("hi")
+        self.assertTrue(result.success)
+        self.assertEqual(result.final, "(model returned an empty reply)")
+
+    def test_plain_answer_without_tools_succeeds(self):
+        # A direct answer with no tool call finishes immediately and is taken
+        # verbatim as the final result.
+        llm = ScriptedLLM([LLMResponse(content="the answer is 42", tool_calls=[])])
+        result = self.make_agent(llm).run("what is 6x7")
+        self.assertTrue(result.success)
+        self.assertEqual(result.final, "the answer is 42")
+
     def test_edit_file_requires_unique_match(self):
         (self.ws / "dup.txt").write_text("a\na\n", encoding="utf-8")
         llm = ScriptedLLM([
