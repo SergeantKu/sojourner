@@ -9,6 +9,7 @@ torch is unavailable.
 from __future__ import annotations
 
 import math
+import tempfile
 import unittest
 
 import sys
@@ -148,6 +149,132 @@ class ScoreSequenceValidationTests(unittest.TestCase):
             instance.score_sequence([])
         with self.assertRaises(ValueError):
             instance.score_sequence([{"role": "user", "content": "hi"}])
+
+
+class RolloutRewardTests(unittest.TestCase):
+    """The GRPO rollout reward contract, exercised offline with a fake model.
+
+    ``rollout_reward`` is the seam between the agent loop and the RL update: it
+    turns a trajectory into a sparse ``{reward, logprob}`` signal. Here we fake
+    the ``Agent`` (never loading a model) and assert the exact contract:
+    reward is 1.0 only when the run both succeeds *and* passes every check,
+    and ``logprob`` degrades to ``None`` rather than raising when scoring fails.
+    """
+
+    class _FakeLLM:
+        """A ChatModel stand-in whose ``score_sequence`` we control per-test."""
+
+        def __init__(self, score: float | None = -1.5, raise_on_score: bool = False):
+            self._score = score
+            self._raise = raise_on_score
+            self.scored_messages = None
+
+        def chat(self, messages, tools=None, temperature=0.2):
+            raise AssertionError("chat() must not be called; Agent is mocked")
+
+        def score_sequence(self, messages, grad=False):
+            self.scored_messages = messages
+            if self._raise:
+                raise RuntimeError("scoring failed")
+            return self._score
+
+    @staticmethod
+    def _run_result(success=True, messages=None, steps=2):
+        from sojourner.agent import RunResult
+        if messages is None:
+            messages = [{"role": "assistant", "content": "done"}]
+        return RunResult(final="done", success=success, steps=steps, messages=messages)
+
+    def test_success_and_passing_checks_yields_unit_reward(self):
+        from train.train_grpo import rollout_reward
+        from unittest import mock
+        llm = self._FakeLLM(score=-1.5)
+        task = {"id": "t1", "task": "make x", "checks": [{"type": "file_exists", "path": "x"}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws = root / "t1" / "attempt0"
+            with mock.patch("train.train_grpo.Agent") as AgentCls, \
+                 mock.patch("train.train_grpo.run_checks", return_value=[(True, "file_exists x")]):
+                AgentCls.return_value.run.return_value = self._run_result()
+                out = rollout_reward(llm, task, root / "t1", 0, 42, max_steps=6)
+            self.assertEqual(out["reward"], 1.0)
+            self.assertAlmostEqual(out["logprob"], -1.5)
+            self.assertNotIn("error", out)
+            # the scorer received the final assistant turn
+            self.assertEqual(llm.scored_messages[-1]["role"], "assistant")
+
+    def test_failed_check_yields_zero_reward(self):
+        from train.train_grpo import rollout_reward
+        from unittest import mock
+        llm = self._FakeLLM(score=-1.5)
+        task = {"id": "t1", "task": "make x", "checks": [{"type": "file_exists", "path": "x"}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch("train.train_grpo.Agent") as AgentCls, \
+                 mock.patch("train.train_grpo.run_checks", return_value=[(False, "file_exists x")]):
+                AgentCls.return_value.run.return_value = self._run_result(success=True)
+                out = rollout_reward(llm, task, root / "t1", 0, 42, max_steps=6)
+            self.assertEqual(out["reward"], 0.0)
+
+    def test_incomplete_run_yields_zero_reward(self):
+        from train.train_grpo import rollout_reward
+        from unittest import mock
+        llm = self._FakeLLM(score=-1.5)
+        task = {"id": "t1", "task": "make x", "checks": []}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch("train.train_grpo.Agent") as AgentCls, \
+                 mock.patch("train.train_grpo.run_checks", return_value=[]):
+                # success=False, and all_pass([]) is False anyway (no checks).
+                AgentCls.return_value.run.return_value = self._run_result(success=False)
+                out = rollout_reward(llm, task, root / "t1", 0, 42, max_steps=6)
+            self.assertEqual(out["reward"], 0.0)
+
+    def test_agent_exception_degrades_to_zero_with_error(self):
+        from train.train_grpo import rollout_reward
+        from unittest import mock
+        llm = self._FakeLLM()
+        task = {"id": "t1", "task": "make x"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch("train.train_grpo.Agent") as AgentCls:
+                AgentCls.return_value.run.side_effect = RuntimeError("boom")
+                out = rollout_reward(llm, task, root / "t1", 0, 42, max_steps=6)
+            self.assertEqual(out["reward"], 0.0)
+            self.assertIsNone(out["logprob"])
+            self.assertEqual(out["messages"], [])
+            self.assertIn("boom", out["error"])
+
+    def test_scoring_failure_degrades_logprob_to_none(self):
+        from train.train_grpo import rollout_reward
+        from unittest import mock
+        llm = self._FakeLLM(raise_on_score=True)
+        task = {"id": "t1", "task": "make x", "checks": [{"type": "file_exists", "path": "x"}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch("train.train_grpo.Agent") as AgentCls, \
+                 mock.patch("train.train_grpo.run_checks", return_value=[(True, "ok")]):
+                AgentCls.return_value.run.return_value = self._run_result()
+                out = rollout_reward(llm, task, root / "t1", 0, 42, max_steps=6)
+            # reward still 1.0 (checks passed) but the log-prob is honest None.
+            self.assertEqual(out["reward"], 1.0)
+            self.assertIsNone(out["logprob"])
+
+    def test_non_assistant_final_turn_skips_scoring(self):
+        from train.train_grpo import rollout_reward
+        from unittest import mock
+        llm = self._FakeLLM(score=-1.5)
+        task = {"id": "t1", "task": "make x", "checks": [{"type": "file_exists", "path": "x"}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            msgs = [{"role": "user", "content": "hi"}]  # no assistant final turn
+            with mock.patch("train.train_grpo.Agent") as AgentCls, \
+                 mock.patch("train.train_grpo.run_checks", return_value=[(True, "ok")]):
+                AgentCls.return_value.run.return_value = self._run_result(messages=msgs)
+                out = rollout_reward(llm, task, root / "t1", 0, 42, max_steps=6)
+            self.assertEqual(out["reward"], 1.0)
+            self.assertIsNone(out["logprob"])  # never called score_sequence
+            self.assertIsNone(llm.scored_messages)
 
 
 if __name__ == "__main__":

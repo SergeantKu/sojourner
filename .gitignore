@@ -17,3 +17,5 @@ evolution/
 sojourner/web/data/
 start-sojourner.bat
 .workbuddy/
+
+.coverage
