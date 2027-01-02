@@ -193,9 +193,32 @@ class ThreeTierDecisionTests(unittest.TestCase):
             "python -m pytest tests/test_permissions.py",
             "python -m unittest tests.test_agent",
             "dir",
+            # reads with arguments are still read-only and must auto-approve
+            "pytest tests/",
+            "pytest -q tests/",
+            "git log",
+            "git log --oneline",
+            "git show HEAD",
+            "git branch -a",
+            "git branch --list",
         ):
             d = p.evaluate("run_shell", {"command": command})
             self.assertEqual(d.action, "allow", f"plain read should allow, got {d.action}: {command!r}")
+
+    def test_git_branch_mutating_flags_are_not_readonly(self):
+        # git branch -d/-D/-m/-M delete or rename branches — a state change that
+        # must NOT be auto-approved by the read-only allowlist. It falls back to
+        # "ask" (or deny under denylist) instead.
+        p = self._policy("ask")
+        for command in (
+            "git branch -D feature",
+            "git branch -d feature",
+            "git branch --delete feature",
+            "git branch -m old new",
+            "git branch -M main",
+        ):
+            d = p.evaluate("run_shell", {"command": command})
+            self.assertEqual(d.action, "ask", f"mutating branch op should ask, got {d.action}: {command!r}")
 
 
 class ApprovalMemoryTests(unittest.TestCase):

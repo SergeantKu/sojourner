@@ -131,8 +131,13 @@ _DENY_RULES: list[tuple[re.Pattern, str]] = [
 # would let a command chain / redirect / background a second, mutating command
 # (e.g. "ls; rm -rf ." would otherwise match the "ls" prefix and be
 # auto-approved under the ask tier). Anything with a separator is NOT read-only.
+# ``git branch`` is the one read-only verb whose flags can mutate state
+# (``-d``/``-D``/``-m``/``-M`` delete or rename branches), so its arguments are
+# restricted to the read-only listing flags instead of any token.
 _READONLY_CMD = re.compile(
-    r"^(?:pytest(?:\.exe)?|git\s+(?:status|diff|log|show|branch)\b|"
+    r"^(?:pytest(?:\.exe)?(?:\s+[^\s;&|<>]*)*|"
+    r"git\s+(?:status|diff|log|show)(?:\s+[^\s;&|<>]*)*|"
+    r"git\s+branch(?:\s+(?:-[ar]|--list|--all|--remotes|-v|--verbose))*\s*|"
     r"ls(?:\.exe)?(?:\s+[^\s;&|<>]*)*|dir(?:\s+[^\s;&|<>]*)*|"
     r"cat(?:\.exe)?(?:\s+[^\s;&|<>]*)*|type(?:\s+[^\s;&|<>]*)*|"
     r"pwd(?:\.exe)?|python\s+-m\s+(?:pytest|unittest)(?:\s+\S+)*)\s*$",
