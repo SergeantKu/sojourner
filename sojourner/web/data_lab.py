@@ -58,6 +58,11 @@ ALLOWED_IMPORTS = frozenset((
 FORBIDDEN_NAMES = frozenset((
     "open", "exec", "eval", "compile", "input", "breakpoint", "globals",
     "locals", "vars", "help", "exit", "quit", "license", "credits",
+    # Reflection / import escapes. The runtime sandbox already blocks these
+    # (guarded_import + a restricted builtins dict), but the static validator
+    # must agree so that ``validate_code`` as a standalone gate does not give a
+    # false "clean" verdict on code that the runtime would then reject.
+    "__import__", "getattr", "setattr", "delattr", "memoryview",
 ))
 
 

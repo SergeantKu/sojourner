@@ -17,7 +17,6 @@ testable offline. The search is best-effort: failures are reported, never fatal.
 """
 from __future__ import annotations
 
-import gzip
 import html
 import json
 import re
@@ -63,23 +62,62 @@ def _clean(text: str) -> str:
     return html.unescape(_TAG_RE.sub("", text or "")).strip()
 
 
+MAX_DECODED_BYTES = 2 * 1024 * 1024  # cap decompressed size (zip-bomb guard)
+
+
 def _decode_body(resp) -> str:
-    """Read up to 512KB and transparently decompress gzip/deflate bodies."""
+    """Read up to 512KB and transparently decompress gzip/deflate bodies.
+
+    The decompressed size is capped at ``MAX_DECODED_BYTES`` so a hostile or
+    corrupted gzip body (a decompression bomb) cannot balloon a few KB of
+    compressed input into hundreds of MB in memory. Oversized bodies are
+    truncated rather than crashing the search.
+    """
     raw = resp.read(512 * 1024)
     headers = resp.headers
     encoding = (headers.get("Content-Encoding") or "").lower()
-    if encoding == "gzip":
-        raw = gzip.decompress(raw)
-    elif encoding == "deflate":
-        try:
-            raw = zlib.decompress(raw)
-        except zlib.error:
-            raw = zlib.decompress(raw, -zlib.MAX_WBITS)
+    if encoding in ("gzip", "deflate"):
+        # Stream-decompress with a hard cap so the output cannot exceed the
+        # limit even if the compressed stream claims a huge size.
+        if encoding == "gzip":
+            wbits = 16 + zlib.MAX_WBITS  # gzip header
+        else:
+            # deflate may be zlib-wrapped or raw; try zlib first, then raw.
+            wbits = zlib.MAX_WBITS
+        chunks = []
+        size = 0
+        d = zlib.decompressobj(wbits)
+        for chunk in _chunked(raw):
+            try:
+                out = d.decompress(chunk, MAX_DECODED_BYTES - size)
+            except zlib.error:
+                # zlib-wrapped assumption failed: retry as raw deflate.
+                if encoding == "deflate" and wbits == zlib.MAX_WBITS and not chunks:
+                    d = zlib.decompressobj(-zlib.MAX_WBITS)
+                    try:
+                        out = d.decompress(chunk, MAX_DECODED_BYTES - size)
+                    except zlib.error:
+                        break
+                else:
+                    break
+            if not out:
+                continue
+            size += len(out)
+            chunks.append(out)
+            if size >= MAX_DECODED_BYTES:
+                break
+        raw = b"".join(chunks)
     charset = None
     get_charset = getattr(headers, "get_content_charset", None)
     if callable(get_charset):
         charset = get_charset()
     return raw.decode(charset or "utf-8", "replace")
+
+
+def _chunked(data: bytes, size: int = 64 * 1024):
+    """Yield ``data`` in fixed-size chunks for bounded streamed decompression."""
+    for i in range(0, len(data), size):
+        yield data[i:i + size]
 
 
 def _fetch(url: str, timeout: float = TIMEOUT) -> str:

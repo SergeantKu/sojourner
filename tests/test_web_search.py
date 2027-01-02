@@ -85,6 +85,19 @@ class SearchTests(unittest.TestCase):
             def get_content_charset(self): return None
         self.assertEqual(web_search._decode_body(Resp()), "plain")
 
+    def test_decode_body_caps_decompression_bomb(self):
+        # A tiny gzip body that inflates to 10MB must be truncated to the cap,
+        # not returned whole (guards against decompression bombs).
+        import gzip
+        bomb = gzip.compress(b"A" * (10 * 1024 * 1024))
+
+        class Resp:
+            headers = {"Content-Encoding": "gzip"}
+            def read(self, n): return bomb
+            def get_content_charset(self): return None
+        out = web_search._decode_body(Resp())
+        self.assertLessEqual(len(out), web_search.MAX_DECODED_BYTES)
+
     def test_fetch_retries_then_raises(self):
         from unittest import mock
         calls = {"n": 0}

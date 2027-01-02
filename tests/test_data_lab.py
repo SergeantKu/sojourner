@@ -151,6 +151,15 @@ class SandboxTests(unittest.TestCase):
         with self.assertRaises(data_lab.DataError):
             data_lab.run_python("import socket", cols, rows)
 
+    def test_reflection_escapes_blocked_at_static_layer(self):
+        # The runtime sandbox (guarded_import + restricted builtins) already
+        # stops these, but the static validator must agree so validate_code
+        # never gives a false "clean" verdict on code the runtime would reject.
+        for code in ("__import__('os')", "getattr(rows, '__class__')",
+                     "setattr(rows, 'x', 1)", "delattr(rows, 'x')",
+                     "memoryview(b'x')"):
+            self.assertTrue(data_lab.validate_code(code), code)
+
     def test_memory_bomb_is_capped_not_fatal(self):
         # A runaway allocation must fail inside the child, never OOM the host.
         # On Windows the Job Object path raises MemoryError; on POSIX the
