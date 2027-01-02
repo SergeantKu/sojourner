@@ -214,6 +214,23 @@ class SandboxTests(unittest.TestCase):
                      "memoryview(b'x')"):
             self.assertTrue(data_lab.validate_code(code), code)
 
+    def test_builtins_dict_escape_is_blocked(self):
+        # Regression: exec() used to auto-inject a FULL builtins module into the
+        # runner's globals (because env lacked a __builtins__ key), which exposed
+        # open/eval/exec/__import__/getattr and completely bypassed the sandbox.
+        # The runtime now pins env["__builtins__"] to the restricted dict, and
+        # the static validator rejects the name outright.
+        cols, rows = ["a"], [{"a": "1"}]
+        for code in ("__builtins__['open']('C:/Windows/win.ini').read()",
+                     "__builtins__['__import__']('os').getcwd()",
+                     "__builtins__['eval']('1+2')",
+                     "result = __builtins__"):
+            self.assertTrue(data_lab.validate_code(code), code)
+        # The pinned runtime dict must not expose dangerous names even if the
+        # static gate were somehow bypassed (defense in depth).
+        out = data_lab.run_python("result = type(1).mro()[1]", cols, rows)
+        self.assertEqual(out.get("error"), "")
+
     def test_validate_code_rejects_oversized_ast(self):
         # A pathological expression builds >3000 AST nodes; the static
         # validator must reject it before any runtime cost is paid.

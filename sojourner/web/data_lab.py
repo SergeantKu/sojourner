@@ -63,6 +63,10 @@ FORBIDDEN_NAMES = frozenset((
     # must agree so that ``validate_code`` as a standalone gate does not give a
     # false "clean" verdict on code that the runtime would then reject.
     "__import__", "getattr", "setattr", "delattr", "memoryview",
+    # The runtime pins env["__builtins__"] to the restricted dict, so this name
+    # is no longer a hole; rejecting it statically keeps validate_code as a
+    # standalone gate from issuing a false "clean" verdict on an escape attempt.
+    "__builtins__",
 ))
 
 
@@ -835,6 +839,12 @@ except ImportError:
 env = dict(safe)
 env.update(allowed)
 env.update({"pd": pd, "np": np, "rows": rows, "columns": columns, "data": rows})
+# Pin __builtins__ to the restricted dict. Without this, exec() auto-injects a
+# FULL builtins module into globals (because "env" lacks the key), which would
+# hand the sandboxed code open/eval/exec/__import__/getattr and nullify the
+# whole allow-list. We bind the same restricted dict so a reference to
+# __builtins__ inside user code resolves to only the safe subset.
+env["__builtins__"] = dict(safe)
 if pd is not None:
     env["df"] = pd.DataFrame(rows, columns=columns)
     for _col in columns:
