@@ -105,6 +105,30 @@ class ThreeTierDecisionTests(unittest.TestCase):
         self.assertEqual(d.action, "deny")
         self.assertEqual(d.layer, "denylist")
 
+    def test_denylist_blocks_windows_recursive_delete(self):
+        # Windows recursive deletes (del /s, rmdir /s, erase /s) are the
+        # equivalent of rm -rf and must be hard-blocked in every tier, not just
+        # prompted under ask.
+        p = self._policy("full")
+        for command in (
+            "del /s /q foldername",
+            "del /s foldername",
+            "rmdir /s /q foldername",
+            "rmdir /s foldername",
+            "erase /s a.txt",
+        ):
+            d = p.evaluate("run_shell", {"command": command})
+            self.assertEqual(d.action, "deny", command)
+            self.assertEqual(d.layer, "denylist", command)
+
+    def test_nonrecursive_delete_is_not_denylisted(self):
+        # A single-file or empty-dir delete has no recursive /s flag and must
+        # NOT be swept up by the recursive-delete denylist.
+        p = self._policy("full")
+        for command in ("del a.txt", "rmdir foldername", "del /q a.txt"):
+            d = p.evaluate("run_shell", {"command": command})
+            self.assertNotEqual(d.layer, "denylist", command)
+
     def test_readonly_allowlist_rejects_command_chains(self):
         # A read-only command prefix must not let a trailing mutating command
         # (chained via ; / && / || / | / & / redirection) slip through the

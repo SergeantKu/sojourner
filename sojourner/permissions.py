@@ -89,6 +89,14 @@ class Decision:
 _DENY_RULES: list[tuple[re.Pattern, str]] = [
     (re.compile(r"\brm\s+(?:-[a-z]+\s+)*(-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r)\b", re.I),
      "recursive forced delete"),
+    # Windows equivalents of recursive forced delete: del /s /q, rmdir /s /q,
+    # erase. These are just as irreversible as rm -rf but live under a different
+    # shell syntax, so they get their own denylist entry rather than relying on
+    # the ask tier to (inconsistently) only prompt.
+    (re.compile(r"\b(?:del|erase)\s+(?:/[a-z]+\s+)*/s(?:/[a-z]+|\s|\b)", re.I),
+     "recursive delete (del /s)"),
+    (re.compile(r"\brmdir\s+(?:/[a-z]+\s+)*/s(?:/[a-z]+|\s|\b)", re.I),
+     "recursive directory removal (rmdir /s)"),
     (re.compile(r"\b(mkfs|fdisk|parted|diskpart|wipefs)\b", re.I),
      "disk partitioning or formatting"),
     (re.compile(r"\bformat\s+[a-z]:", re.I),
