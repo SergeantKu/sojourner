@@ -434,5 +434,203 @@ class GrpoIntegrationTests(unittest.TestCase):
             self.assertFalse(entries[0]["decision"]["promoted"])
 
 
+class ReasonForTests(unittest.TestCase):
+    """_reason_for derives deterministic plan text from the tool action."""
+
+    def test_run_shell_reason_uses_first_line(self):
+        from sojourner.evolution import _reason_for
+        out = _reason_for("run_shell", {"command": "python a.py\npython b.py"})
+        self.assertIn("python a.py", out)
+
+    def test_finish_reason(self):
+        from sojourner.evolution import _reason_for
+        self.assertIn("done", _reason_for("finish", {"summary": "x"}))
+
+    def test_unknown_tool_reason(self):
+        from sojourner.evolution import _reason_for
+        self.assertEqual(_reason_for("some_other_tool", {}), "Proceeding with the next step.")
+
+
+class RecordKeyAndDatasetTests(unittest.TestCase):
+    def test_record_key_falls_back_to_text(self):
+        # A record without "messages" hashes its "text" field.
+        r1 = {"text": "hello"}
+        r2 = {"text": "world"}
+        self.assertNotEqual(record_key(r1), record_key(r2))
+        self.assertEqual(record_key({"text": "hello"}), record_key({"text": "hello"}))
+
+    def test_build_dataset_counts_duplicates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            seed = root / "seed.jsonl"
+            auto = root / "auto.jsonl"
+            msg = [{"role": "user", "content": "same"}]
+            seed.write_text(json.dumps({"messages": msg}) + "\n", encoding="utf-8")
+            # auto has one dup of seed + one new
+            auto.write_text(
+                json.dumps({"messages": msg}) + "\n" +
+                json.dumps({"messages": [{"role": "user", "content": "new"}]}) + "\n",
+                encoding="utf-8")
+            out = root / "out.jsonl"
+            result = build_dataset(seed, auto, out)
+            self.assertEqual(result["examples"], 2)
+            self.assertEqual(result["duplicates"], 1)
+
+    def test_build_dataset_keeps_text_records(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            seed = root / "seed.jsonl"
+            seed.write_text(json.dumps({"text": "plain example"}) + "\n", encoding="utf-8")
+            out = root / "out.jsonl"
+            result = build_dataset(seed, root / "none.jsonl", out)
+            self.assertEqual(result["examples"], 1)
+            kept = [json.loads(l) for l in out.read_text(encoding="utf-8").splitlines() if l.strip()]
+            self.assertEqual(kept[0], {"text": "plain example"})
+
+
+class StateCorruptionTests(unittest.TestCase):
+    def test_load_state_recovers_from_corrupt_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json"
+            path.write_text("{ not valid json", encoding="utf-8")
+            state = load_state(path, "checkpoints/best")
+            self.assertIsNone(state["best"])
+            self.assertEqual(state["best_model"], "checkpoints/best")
+            self.assertEqual(state["cycles"], 0)
+
+    def test_load_state_recovers_from_missing_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = load_state(Path(tmp) / "nope.json", "m")
+            self.assertEqual(state["cycles"], 0)
+
+
+class CurriculumEmptyTests(unittest.TestCase):
+    def test_curriculum_skips_zero_generated(self):
+        from sojourner.evolution import curriculum
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_dir = root / "state"
+            state_dir.mkdir()
+            # A full-mode entry whose builder generated 0 verified tasks.
+            (state_dir / "history.jsonl").write_text(json.dumps({
+                "mode": "full",
+                "synthesis": {"per_builder": {"cli": {"verified": 0, "generated": 0}}},
+            }) + "\n", encoding="utf-8")
+            self.assertIsNone(curriculum(state_dir))
+
+
+class BaselineTests(unittest.TestCase):
+    """_measure_baseline gates on model presence and pre-measured state."""
+
+    @staticmethod
+    def _config(root: Path) -> EvolutionConfig:
+        return EvolutionConfig(root=root, state_dir=str(root / "state"), quiet=True)
+
+    def test_baseline_skips_when_already_measured(self):
+        from unittest import mock
+        import sojourner.evolution as ev
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = self._config(root)
+            state_dir = root / "state"
+            state_dir.mkdir(parents=True)
+            state = {"best": {"passed": 1, "total": 2}}
+            with mock.patch.object(ev, "_evaluate_candidate") as ec:
+                ev._measure_baseline(config, state_dir, state)
+            ec.assert_not_called()
+
+    def test_baseline_skips_when_model_missing(self):
+        from unittest import mock
+        import sojourner.evolution as ev
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = self._config(root)
+            state_dir = root / "state"
+            state_dir.mkdir(parents=True)
+            state = {"best": None, "best_model": "checkpoints/missing"}
+            with mock.patch.object(ev, "_evaluate_candidate") as ec:
+                ev._measure_baseline(config, state_dir, state)
+            ec.assert_not_called()
+            self.assertIsNone(state["best"])
+
+    def test_baseline_records_metrics(self):
+        from unittest import mock
+        import sojourner.evolution as ev
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = self._config(root)
+            state_dir = root / "state"
+            state_dir.mkdir(parents=True)
+            # Create a fake merged model so the presence check passes.
+            model = root / "checkpoints" / "merged"
+            model.mkdir(parents=True)
+            (model / "config.json").write_text("{}", encoding="utf-8")
+            state = {"best": None, "best_model": "checkpoints/merged"}
+            metrics = {"passed": 2, "completed": 3, "total": 4,
+                       "pass_rate": 0.5, "completion_rate": 0.75, "best_eval_loss": None}
+            with mock.patch.object(ev, "_evaluate_candidate", return_value=metrics):
+                ev._measure_baseline(config, state_dir, state)
+            self.assertEqual(state["best"]["passed"], 2)
+            self.assertEqual(state["baseline_model"], "checkpoints/merged")
+
+    def test_baseline_eval_failure_leaves_state_untouched(self):
+        from unittest import mock
+        import sojourner.evolution as ev
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = self._config(root)
+            state_dir = root / "state"
+            state_dir.mkdir(parents=True)
+            model = root / "checkpoints" / "merged"
+            model.mkdir(parents=True)
+            (model / "config.json").write_text("{}", encoding="utf-8")
+            state = {"best": None, "best_model": "checkpoints/merged"}
+            with mock.patch.object(ev, "_evaluate_candidate", return_value=None):
+                ev._measure_baseline(config, state_dir, state)
+            self.assertIsNone(state["best"])
+
+
+class RunCycleFailurePathsTests(unittest.TestCase):
+    """run_cycle must degrade honestly when training or eval fails (no promotion)."""
+
+    @staticmethod
+    def _config(root: Path) -> EvolutionConfig:
+        return EvolutionConfig(root=root, state_dir=str(root / "state"), quiet=True)
+
+    def _seed_data(self, root: Path):
+        (root / "data").mkdir()
+        (root / "data" / "sft.jsonl").write_text(
+            json.dumps({"messages": [{"role": "user", "content": "seed"}]}) + "\n",
+            encoding="utf-8")
+
+    def test_train_failure_marks_no_promotion(self):
+        from unittest import mock
+        import sojourner.evolution as ev
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._seed_data(root)
+            config = self._config(root)
+            state = {"best": None, "best_model": "checkpoints/x"}
+            with mock.patch.object(ev, "_train_candidate", return_value=(None, {})):
+                entry = ev.run_cycle(config, 1, state)
+            self.assertFalse(entry["decision"]["promoted"])
+            self.assertIn("training failed", entry["decision"]["reason"])
+
+    def test_eval_failure_marks_no_promotion(self):
+        from unittest import mock
+        import sojourner.evolution as ev
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._seed_data(root)
+            config = self._config(root)
+            state = {"best": None, "best_model": "checkpoints/x"}
+            with mock.patch.object(ev, "_train_candidate",
+                                   return_value=(root / "merged", {})), \
+                 mock.patch.object(ev, "_evaluate_candidate", return_value=None):
+                entry = ev.run_cycle(config, 1, state)
+            self.assertFalse(entry["decision"]["promoted"])
+            self.assertIn("evaluation failed", entry["decision"]["reason"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
